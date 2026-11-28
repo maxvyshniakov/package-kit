@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -31,17 +31,6 @@ test("the reference-transaction copy is Lanefather's, pinned by hash", () => {
 });
 
 test("reference-transaction refuses unlocked main/dev updates in Antigravity and T3 sessions and passes human shells", () => {
-  const { spawnSync } = requireFromImport();
-  function requireFromImport() {
-    return { spawnSync: (cmd, args, opts) => {
-      try {
-        const stdout = execFileSync(cmd, args, { ...opts, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
-        return { status: 0, stdout, stderr: "" };
-      } catch (err) {
-        return { status: err.status ?? 1, stdout: String(err.stdout ?? ""), stderr: String(err.stderr ?? "") };
-      }
-    } };
-  }
   const repository = tempRepository({ "package.json": { name: "@maxvyshniakov/example" } }, { git: true });
   try {
     const cleanEnv = Object.fromEntries(
@@ -49,7 +38,8 @@ test("reference-transaction refuses unlocked main/dev updates in Antigravity and
         ([k]) => k !== "CLAUDECODE" && k !== "LANDING_TOKEN" && !/^(CODEX|ANTIGRAVITY|T3CODE|T3)_/.test(k),
       ),
     );
-    const gitWith = (extraEnv, ...args) => spawnSync("git", args, { cwd: repository.root, env: { ...cleanEnv, ...extraEnv } });
+    const gitWith = (extraEnv, ...args) =>
+      spawnSync("git", args, { cwd: repository.root, env: { ...cleanEnv, ...extraEnv }, encoding: "utf8" });
     assert.equal(gitWith({}, "branch", "main").status, 0);
     assert.equal(gitWith({}, "switch", "-qc", "lane/work").status, 0);
     fs.writeFileSync(path.join(repository.root, "next.txt"), "next\n");
@@ -61,19 +51,39 @@ test("reference-transaction refuses unlocked main/dev updates in Antigravity and
     quietly(() => syncHooks(repository.root));
     assert.equal(gitWith({}, "config", "core.hooksPath", ".githooks").status, 0);
 
-    for (const [envVar, value] of [
-      ["ANTIGRAVITY_AGENT", "1"],
-      ["T3CODE_THREAD_ID", "thread-29"],
-      ["T3_ACP_MCP_ENDPOINT", "http://127.0.0.1:0/mcp"],
+    for (const [envVar, value, label] of [
+      ["CLAUDECODE", "1", "CLAUDECODE=1"],
+      ["CODEX_THREAD_ID", "codex-29", "CODEX_THREAD_ID set"],
+      ["ANTIGRAVITY_AGENT", "1", "ANTIGRAVITY_AGENT set"],
+      ["T3CODE_THREAD_ID", "thread-29", "T3CODE_THREAD_ID set"],
+      ["T3_ACP_MCP_ENDPOINT", "http://127.0.0.1:0/mcp", "T3_ACP_MCP_ENDPOINT set"],
     ]) {
       const refused = gitWith({ [envVar]: value }, "update-ref", "refs/heads/main", tip);
       assert.notEqual(refused.status, 0, `${envVar} should refuse unlocked main update`);
-      assert.match(refused.stderr, new RegExp(`from an agent session \\(${envVar} set\\)`));
+      assert.match(refused.stderr, new RegExp(`from an agent session \\(${label}\\)`));
       assert.equal(gitWith({}, "rev-parse", "refs/heads/main").stdout.trim(), before);
     }
 
-    // Empty agent variable or plain human shell passes without a landing lock.
-    assert.equal(gitWith({ ANTIGRAVITY_AGENT: "", T3CODE_THREAD_ID: "" }, "update-ref", "refs/heads/dev", tip).status, 0);
+    // Empty agent variables, static CLI/home/service settings, or a plain human shell pass without a landing lock.
+    assert.equal(
+      gitWith(
+        {
+          CODEX_THREAD_ID: "",
+          ANTIGRAVITY_AGENT: "",
+          T3CODE_THREAD_ID: "",
+          ANTIGRAVITY_CLI_PATH: "/usr/local/bin/agy",
+          T3CODE_HOME: "/tmp/t3",
+          CODEX_HOME: "/tmp/codex",
+          T3CODE_LAN: "1",
+          T3_BOOT_SERVICE_UNIT: "t3.service",
+          T3_SERVICE_LAUNCHER_CONTEXT: "systemd",
+        },
+        "update-ref",
+        "refs/heads/dev",
+        tip,
+      ).status,
+      0,
+    );
     assert.equal(gitWith({}, "update-ref", "refs/heads/main", tip).status, 0);
 
     // Valid landing lock permits an Antigravity session to move dev back.
