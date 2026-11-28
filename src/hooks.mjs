@@ -20,7 +20,7 @@ import { BUN_VERSION } from "./toolchain.mjs";
 
 const kitRoot = fileURLToPath(new URL("..", import.meta.url));
 
-export const REFERENCE_TRANSACTION_SHA256 = "1e83fad86f31f94fb5c1c08d226900c5f3671ec236a2cd6db177b6c5748edea7";
+export const REFERENCE_TRANSACTION_SHA256 = "702a713ebe07367b786bff26c194e25525dfe01b0a67cbe5be9a52eb354d4a2d";
 
 export function sha256(bytes) {
   return createHash("sha256").update(bytes).digest("hex");

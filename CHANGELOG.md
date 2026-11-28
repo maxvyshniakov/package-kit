@@ -4,6 +4,10 @@ Versions and release rules: [README.md](README.md#versioning).
 
 ## Unreleased
 
+### Changed
+
+- Sync the pinned `hooks/reference-transaction` copy (and `REFERENCE_TRANSACTION_SHA256`) with Lanefather so unlocked `main` and `dev` ref updates are refused in Antigravity (`ANTIGRAVITY_*`) and T3 Code (`T3CODE_*`, `T3_*`) agent sessions alongside `CLAUDECODE=1` and `CODEX_*`, naming the matched variable in the refusal message (#29).
+
 ## 1.2.1 - 2026-11-28
 
 ### Fixed

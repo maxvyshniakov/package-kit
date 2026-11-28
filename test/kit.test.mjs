@@ -30,6 +30,64 @@ test("the reference-transaction copy is Lanefather's, pinned by hash", () => {
   assert.match(managedHooks()["reference-transaction"], /^#!\/usr\/bin\/env bash\n# One writer for main and dev/);
 });
 
+test("reference-transaction refuses unlocked main/dev updates in Antigravity and T3 sessions and passes human shells", () => {
+  const { spawnSync } = requireFromImport();
+  function requireFromImport() {
+    return { spawnSync: (cmd, args, opts) => {
+      try {
+        const stdout = execFileSync(cmd, args, { ...opts, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+        return { status: 0, stdout, stderr: "" };
+      } catch (err) {
+        return { status: err.status ?? 1, stdout: String(err.stdout ?? ""), stderr: String(err.stderr ?? "") };
+      }
+    } };
+  }
+  const repository = tempRepository({ "package.json": { name: "@maxvyshniakov/example" } }, { git: true });
+  try {
+    const cleanEnv = Object.fromEntries(
+      Object.entries(repository.env).filter(
+        ([k]) => k !== "CLAUDECODE" && k !== "LANDING_TOKEN" && !/^(CODEX|ANTIGRAVITY|T3CODE|T3)_/.test(k),
+      ),
+    );
+    const gitWith = (extraEnv, ...args) => spawnSync("git", args, { cwd: repository.root, env: { ...cleanEnv, ...extraEnv } });
+    assert.equal(gitWith({}, "branch", "main").status, 0);
+    assert.equal(gitWith({}, "switch", "-qc", "lane/work").status, 0);
+    fs.writeFileSync(path.join(repository.root, "next.txt"), "next\n");
+    assert.equal(gitWith({}, "add", "next.txt").status, 0);
+    assert.equal(gitWith({}, "commit", "-qm", "candidate").status, 0);
+    const tip = gitWith({}, "rev-parse", "HEAD").stdout.trim();
+    const before = gitWith({}, "rev-parse", "main").stdout.trim();
+
+    quietly(() => syncHooks(repository.root));
+    assert.equal(gitWith({}, "config", "core.hooksPath", ".githooks").status, 0);
+
+    for (const [envVar, value] of [
+      ["ANTIGRAVITY_AGENT", "1"],
+      ["T3CODE_THREAD_ID", "thread-29"],
+      ["T3_ACP_MCP_ENDPOINT", "http://127.0.0.1:0/mcp"],
+    ]) {
+      const refused = gitWith({ [envVar]: value }, "update-ref", "refs/heads/main", tip);
+      assert.notEqual(refused.status, 0, `${envVar} should refuse unlocked main update`);
+      assert.match(refused.stderr, new RegExp(`from an agent session \\(${envVar} set\\)`));
+      assert.equal(gitWith({}, "rev-parse", "refs/heads/main").stdout.trim(), before);
+    }
+
+    // Empty agent variable or plain human shell passes without a landing lock.
+    assert.equal(gitWith({ ANTIGRAVITY_AGENT: "", T3CODE_THREAD_ID: "" }, "update-ref", "refs/heads/dev", tip).status, 0);
+    assert.equal(gitWith({}, "update-ref", "refs/heads/main", tip).status, 0);
+
+    // Valid landing lock permits an Antigravity session to move dev back.
+    const now = Math.floor(Date.now() / 1000);
+    fs.writeFileSync(path.join(repository.root, ".git/landing.lock"), `token ok-29\nholder test\nacquired ${now}\n`);
+    assert.equal(
+      gitWith({ ANTIGRAVITY_AGENT: "1", LANDING_TOKEN: "ok-29" }, "update-ref", "refs/heads/dev", before).status,
+      0,
+    );
+  } finally {
+    repository.cleanup();
+  }
+});
+
 test("hooks sync writes executable managed hooks that hooks check accepts, and leaves the repository's own", () => {
   const repository = tempRepository({ "package.json": { name: "@maxvyshniakov/example" }, ".githooks/pre-commit": "#!/bin/sh\nexit 0\n" });
   try {
