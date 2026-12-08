@@ -4,6 +4,11 @@ Versions and release rules: [README.md](README.md#versioning).
 
 ## Unreleased
 
+### Added
+
+- Document the shared `@tanstack/oracles` convention (`docs/reference.md`: exact devDependency pin, `oracles/*.oracle.test.ts` + `*-model.ts` layout, deterministic push-gate `oracles` step vs nightly `ORACLE_RUNS_MULTIPLIER=25` + `oracle-gaps`, and the failing-seed `Replay:` contract) (#35).
+- Add dependency-free deterministic seeded property tests (`test/properties.test.mjs`, `SEED` override) covering `runSteps` DAG/slot/memory/worker scheduling, `semver` total ordering and ranges, `glob` agreement with a naive recursive reference matcher, `changelog` parse/format round-trip stability, and `maskJs` length/newline preservation (#36).
+
 ## 1.3.0 - 2026-12-08
 
 ### Changed

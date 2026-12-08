@@ -308,6 +308,46 @@ Nothing runs until a repository adds the step, so a release of the kit turns no 
   among them godfather's four `assertLess(time.monotonic() - started, ...)`.
 - A scan of a few hundred test files takes 0.1–0.5 s.
 
+## Oracle and property tests
+
+Consumer libraries adopting [`@tanstack/oracles`](https://github.com/TanStack/oracles) share one convention so every
+repository wires fast push-gate checks, deep fuzzing, and failing-seed replays the same way. Package-Kit itself needs
+no new runtime dependency or custom check helper: the existing `{ name, command, needs, memory, usesCores, workers,
+timeout, slots }` step shape (and Lanefather's `[[checks.steps]]`) already runs consumer-declared oracle steps.
+
+- **Dependencies:** pin `@tanstack/oracles` to an exact version (for example `"0.0.1"`, no `^` or `~`) alongside
+  `fast-check` in the consumer's `devDependencies` only. `@maxvyshniakov/package-kit` stays dependency-free (zero
+  `dependencies` and zero `devDependencies`); its own property suite lives in `test/properties.test.mjs` using a
+  small deterministic seeded PRNG under `node:test` (`SEED=<int>` override).
+- **File layout:** place oracle suites as `*.oracle.test.ts` inside an `oracles/` directory beside the module under
+  test, with sibling `*-model.ts` reference models (matching Lanefather's full-review classification). Exclude
+  `*.oracle.test.ts` from any `bun test` glob so the fast unit runner never executes them directly.
+- **Fast push gate (`bun run verify` / `.lanefather.toml` `[[checks.steps]]`):** declare an `oracles` step running
+  only deterministic units—fixed-seed, calibration, and determinism tests—so pushes stay fast and reproducible:
+
+  ```js
+  // package-kit.config.mjs (or the equivalent [[checks.steps]] entry in .lanefather.toml)
+  { name: "oracles", command: ["run", "test:oracles"], memory: 0.6 }
+  ```
+
+  ```json
+  {
+    "scripts": {
+      "test:oracles": "vitest run --dir src oracle.test -t 'fixed seed|calibration|determinism'"
+    }
+  }
+  ```
+
+  Alternatively, pin `ORACLE_SEED` for deterministic runs when the suite reads it.
+- **Deep fuzzing (on demand / nightly):** run the full oracle suite—including random-seed units—with
+  `ORACLE_RUNS_MULTIPLIER=25`, plus `oracle-gaps` to track coverage gaps. Never put deep fuzzing or `oracle-gaps` in
+  the push gate, and parse the `oracle-gaps` summary output because it exits `0` even when gaps are reported.
+- **Failing-seed replay contract:**
+  1. Copy the verbatim `Replay:` line from the failure output into the tracking issue.
+  2. Reduce the failing sequence to a minimal hand-run reproducer before filing a product bug.
+  3. Add the shrunk history to the module's constructed histories so the regression stays covered deterministically.
+  4. Nightly fuzzing failures open issues rather than blocking pushes.
+
 ## Friction journal
 
 Moments an agent misread or misused a package, one JSON line each, so a retro
