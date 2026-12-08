@@ -95,12 +95,19 @@ test("verifyCommands resolves release and browser commands for modern, historica
     "package.json": { scripts: {} },
     "scripts/verify.mjs": "",
   });
+  const customBrowser = tempRepository({
+    "package.json": { scripts: { verify: "package-kit verify", "verify:browser": "playwright test && echo done" } },
+  });
   try {
     assert.deepEqual(await verifyCommands(modern.root), {
       release: ["bun", ["run", "verify", "--", "--release"]],
-      browser: ["bun", ["run", "verify", "--", "--browser"]],
+      browser: ["bun", ["run", "verify", "--", "--browser", "--release"]],
     });
     assert.deepEqual(await verifyCommands(historical.root), {
+      release: ["bun", ["run", "verify", "--", "--release"]],
+      browser: ["bun", ["run", "verify:browser", "--", "--release"]],
+    });
+    assert.deepEqual(await verifyCommands(customBrowser.root), {
       release: ["bun", ["run", "verify", "--", "--release"]],
       browser: ["bun", ["run", "verify:browser"]],
     });
@@ -110,7 +117,7 @@ test("verifyCommands resolves release and browser commands for modern, historica
     });
     assert.deepEqual(verifyCommand(legacyScript.root, false), ["node", ["scripts/verify.mjs"]]);
   } finally {
-    for (const repo of [modern, historical, legacyScript]) repo.cleanup();
+    for (const repo of [modern, historical, customBrowser, legacyScript]) repo.cleanup();
   }
 });
 

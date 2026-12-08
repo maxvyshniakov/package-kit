@@ -11,8 +11,31 @@ const GiB = 1024 ** 3;
 export const WORKER_MEMORY_GIB = 0.9;
 // What a usesCores step holds besides its workers, by default (its `memory`).
 export const USES_CORES_BASE_GIB = 0.25;
+// Hosts at or below this CPU count run browser shards one at a time.
+export const SMALL_HOST_MAX_CORES = 5;
 
 export { leasedSlots, readCapacity, readCapacity as capacity, runSlots };
+
+/** Host CPU count (`os.availableParallelism` when available, else `os.cpus().length`). */
+export function hostCpuCount({ cpus } = {}) {
+  if (cpus !== undefined) return cpus;
+  return os.availableParallelism?.() ?? os.cpus().length;
+}
+
+/**
+ * Maximum concurrent browser steps on this host: 1 on hosts with <= 5 cores
+ * so parallel browser shards never thrash a small VM, else Infinity.
+ */
+export function browserMaxConcurrent({ browser = false, cpus = hostCpuCount() } = {}) {
+  if (!browser) return Infinity;
+  return cpus <= SMALL_HOST_MAX_CORES ? 1 : Infinity;
+}
+
+/** Effective run slots, capped to 1 for `verify --browser` on <= 5-core hosts. */
+export function browserEffectiveSlots(slots, { browser = false, cpus = hostCpuCount() } = {}) {
+  if (!browser) return slots;
+  return cpus <= SMALL_HOST_MAX_CORES ? Math.min(slots, 1) : slots;
+}
 
 /**
  * The cores this run may use: PACKAGE_KIT_VERIFY_CORES (or the older

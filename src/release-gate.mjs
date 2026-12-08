@@ -7,14 +7,16 @@
 //
 // `package-kit release-gate [<ref>]` (default HEAD) runs the gate in a clean
 // temporary worktree of the exact commit, under one slotfather lease: a frozen
-// install, `verify --release`, and `verify --browser` when the repository
+// install, `verify --release`, and `verify --browser --release` when the repository
 // declares browser checks, with every Playwright Chromium started with software
 // compositing (chromium.mjs), as on the Linux CI runner. The result goes to GitHub as the commit status "Library checks
 // (local, <os>-<arch>)" (darwin-arm64: verified-tree counts it only for that platform), with a short summary that names the local log
 // (.git/package-kit-gate/<sha>.log). A commit that passed is recorded in
 // .git/package-kit-gate/passed and is not run again; the next run only records the
-// status it could not (a commit GitHub did not have yet). --rerun runs it
-// again; --no-attest records nothing on GitHub.
+// status it could not (a commit GitHub did not have yet). Per-commit outcomes are
+// written to .git/package-kit-gate/<sha>.state.json. --rerun runs the full gate
+// again; --rerun-failed retries from the failed leg, skipping already-passed legs,
+// and classifies the retry outcome; --no-attest records nothing on GitHub.
 //
 // The workflows stay. Under gate "local" they are advisory: publish does not
 // wait for them, and the Storybook deploy (`package-kit ci-gate`) runs whatever
@@ -27,8 +29,9 @@ import path from "node:path";
 
 import { SOFTWARE_SWITCHES, compositingStatus, defaultBrowsersPath, playwrightChromium, shadowBrowsers, softwareCompositing } from "./chromium.mjs";
 import { passedRecord, trapSignals, verifyCommands, withCommitWorktree } from "./commit-check.mjs";
-import { cleanEnvironment, commonGitDir, gitRunner } from "./git.mjs";
+import { cleanEnvironment, commonGitDir, gitResult, gitRunner } from "./git.mjs";
 import { client as githubClient, repositoryOf } from "./github.mjs";
+import { compareVersions, isStableVersion, satisfiesRange } from "./semver.mjs";
 import { leaseSelf } from "./slotfather.mjs";
 import { TOKEN_HINT, resolveToken } from "./token.mjs";
 import { KIT_VERSION, bunTooOld, localBunVersion } from "./toolchain.mjs";
@@ -38,6 +41,248 @@ export { verifyCommands as gateCommands };
 export const GATES = ["local", "ci"];
 const CONTEXT_PREFIX = "Library checks (local";
 const PLATFORM_NAMES = { darwin: "macOS", linux: "Linux", win32: "Windows" };
+const PACKAGE_KIT_NAME = "@maxvyshniakov/package-kit";
+const PIN_VERSION = /^(?:>=|[~^=])?v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)$/;
+const LOCK_VERSION = /["']@maxvyshniakov\/package-kit["']\s*:\s*\[\s*["']@maxvyshniakov\/package-kit@(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)["']/;
+const STEP_OUTPUT_CAP = 256 * 1024;
+const STATE_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+
+function compareKitVersions(a, b) {
+  const cmp = compareVersions(a, b, { lenient: true });
+  if (cmp !== 0 || a === b) return cmp;
+  const aPre = a.includes("-");
+  const bPre = b.includes("-");
+  if (aPre !== bPre) return aPre ? -1 : 1;
+  return a < b ? -1 : 1;
+}
+
+function matchesPinRange(pinSpec, version) {
+  if (!pinSpec || !isStableVersion(version)) return false;
+  try {
+    return satisfiesRange(pinSpec.trim(), version);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Checks whether the currently loaded package-kit (or root node_modules)
+ * differs from the version pinned by the target commit's bun.lock/package.json.
+ */
+export function detectStalePackageKit({
+  targetPackageJson,
+  targetBunLock,
+  installedVersion,
+  kitVersion = KIT_VERSION,
+  targetDiffersFromHead = false,
+  targetShort = "",
+} = {}) {
+  let manifest = targetPackageJson;
+  if (typeof manifest === "string") {
+    try { manifest = JSON.parse(manifest); } catch { manifest = null; }
+  }
+  const lockMatch = typeof targetBunLock === "string" ? LOCK_VERSION.exec(targetBunLock) : null;
+  const lockVersion = lockMatch?.[1] ?? null;
+  const pinSpec = manifest?.devDependencies?.[PACKAGE_KIT_NAME]
+    ?? manifest?.dependencies?.[PACKAGE_KIT_NAME]
+    ?? manifest?.optionalDependencies?.[PACKAGE_KIT_NAME];
+  const pinMatch = typeof pinSpec === "string" ? PIN_VERSION.exec(pinSpec.trim()) : null;
+  const pinVersion = pinMatch?.[1] ?? null;
+  const targetVersion = lockVersion ?? pinVersion;
+  const source = lockVersion ? "bun.lock" : pinVersion ? "package.json" : null;
+  if (!targetVersion) {
+    return { status: "ok", targetVersion: null, kitVersion, installedVersion: installedVersion ?? null, source: null };
+  }
+  const syncHint = targetDiffersFromHead
+    ? `check out or merge ${targetShort || "the target commit"} and run \`bun install\` so root node_modules matches the target commit`
+    : "run `bun install` so root node_modules matches the target commit";
+  const kitCmp = compareKitVersions(kitVersion, targetVersion);
+  if (kitCmp < 0) {
+    return {
+      status: "stale",
+      targetVersion,
+      kitVersion,
+      installedVersion: installedVersion ?? null,
+      source,
+      message: `loaded ${PACKAGE_KIT_NAME} ${kitVersion} is older than target commit's pinned ${targetVersion} (${source}); ${syncHint}`,
+    };
+  }
+  if (kitCmp > 0 && !(source === "package.json" && matchesPinRange(pinSpec, kitVersion))) {
+    return {
+      status: "newer",
+      targetVersion,
+      kitVersion,
+      installedVersion: installedVersion ?? null,
+      source,
+      message: `loaded ${PACKAGE_KIT_NAME} ${kitVersion} is newer than target commit's pinned ${targetVersion} (${source})`,
+    };
+  }
+  if (installedVersion) {
+    const installedCmp = compareKitVersions(installedVersion, targetVersion);
+    if (installedCmp < 0) {
+      return {
+        status: "stale-node-modules",
+        targetVersion,
+        kitVersion,
+        installedVersion,
+        source,
+        message: `root node_modules has ${PACKAGE_KIT_NAME} ${installedVersion}, older than target commit's pinned ${targetVersion} (${source}); ${syncHint}`,
+      };
+    }
+    if (installedCmp > 0 && !(source === "package.json" && matchesPinRange(pinSpec, installedVersion))) {
+      return {
+        status: "warn",
+        targetVersion,
+        kitVersion,
+        installedVersion,
+        source,
+        message: `root node_modules has ${PACKAGE_KIT_NAME} ${installedVersion}, differing from target commit's pinned ${targetVersion} (${source})`,
+      };
+    }
+  }
+  return { status: "ok", targetVersion, kitVersion, installedVersion: installedVersion ?? null, source };
+}
+
+function checkCommitPackageKitDrift(root, sha, { env, kitVersion, headSha }) {
+  const pkgResult = gitResult(root, ["show", `${sha}:package.json`], { env, allowFailure: true });
+  const lockResult = gitResult(root, ["show", `${sha}:bun.lock`], { env, allowFailure: true });
+  let installedVersion;
+  const installedManifest = path.join(root, "node_modules", PACKAGE_KIT_NAME, "package.json");
+  if (fs.existsSync(installedManifest)) {
+    try { installedVersion = JSON.parse(fs.readFileSync(installedManifest, "utf8")).version; } catch {}
+  }
+  return detectStalePackageKit({
+    targetPackageJson: pkgResult.status === 0 ? pkgResult.stdout : null,
+    targetBunLock: lockResult.status === 0 ? lockResult.stdout : null,
+    installedVersion,
+    kitVersion,
+    targetDiffersFromHead: Boolean(headSha && headSha !== sha),
+    targetShort: sha.slice(0, 12),
+  });
+}
+
+/** Path to the per-commit gate outcome state file. */
+export function gateStateFile(recordDir, sha) {
+  return path.join(recordDir, `${sha}.state.json`);
+}
+
+/** Reads the last recorded gate state for `sha`, or null when missing or unreadable. */
+export function readGateState(recordDir, sha) {
+  const file = gateStateFile(recordDir, sha);
+  if (!fs.existsSync(file)) return null;
+  try {
+    return JSON.parse(fs.readFileSync(file, "utf8"));
+  } catch {
+    return null;
+  }
+}
+
+/** Atomically writes the gate outcome state for `sha`. */
+export function writeGateState(recordDir, sha, state) {
+  fs.mkdirSync(recordDir, { recursive: true });
+  const file = gateStateFile(recordDir, sha);
+  const temp = `${file}.${process.pid}.tmp`;
+  fs.writeFileSync(temp, `${JSON.stringify(state, null, 2)}\n`);
+  fs.renameSync(temp, file);
+  return file;
+}
+
+/** Parses failed step names from `package-kit verify` output/logs. */
+export function parseFailedSteps(output) {
+  if (!output) return [];
+  const seen = new Set();
+  const names = [];
+  const add = name => {
+    const trimmed = name.trim();
+    if (!trimmed || seen.has(trimmed)) return;
+    seen.add(trimmed);
+    names.push(trimmed);
+  };
+  for (const line of output.split("\n")) {
+    const summaryMatch = /^\s+FAIL\s+(.+?)\s+\([^)]+\)\s*$/.exec(line);
+    if (summaryMatch) add(summaryMatch[1]);
+    const tailMatch = /^=== (.+?) (?:failed|timed out after [^;]+);/.exec(line);
+    if (tailMatch) add(tailMatch[1]);
+  }
+  return names;
+}
+
+/** Validates whether a saved failed state may be reused for `--rerun-failed`. */
+export function validateRetryState(state, {
+  kitVersion = KIT_VERSION,
+  bunVersion = null,
+  platform = process.platform,
+  arch = process.arch,
+  now = Date.now(),
+  maxAgeMs = STATE_MAX_AGE_MS,
+} = {}) {
+  if (!state || typeof state !== "object" || state.passed || !state.failedLeg) {
+    return { valid: false, reason: "no prior failed state" };
+  }
+  if (state.version !== 1) return { valid: false, reason: `unsupported state version ${state.version}` };
+  if (state.updatedAt) {
+    const parsed = Date.parse(state.updatedAt);
+    if (!Number.isFinite(parsed) || now - parsed > maxAgeMs) {
+      return { valid: false, reason: "prior failed state is stale" };
+    }
+  }
+  if (state.kitVersion && kitVersion && state.kitVersion !== kitVersion) {
+    return { valid: false, reason: `package-kit changed (${state.kitVersion} -> ${kitVersion})` };
+  }
+  if (state.bunVersion && bunVersion && state.bunVersion !== bunVersion) {
+    return { valid: false, reason: `Bun changed (${state.bunVersion} -> ${bunVersion})` };
+  }
+  if (state.platform && platform && state.platform !== platform) {
+    return { valid: false, reason: `platform changed (${state.platform} -> ${platform})` };
+  }
+  if (state.arch && arch && state.arch !== arch) {
+    return { valid: false, reason: `arch changed (${state.arch} -> ${arch})` };
+  }
+  return { valid: true };
+}
+
+/**
+ * Classifies a `--rerun-failed` retry against the previous failed state:
+ * - `flaky-under-load` when the retry passes after a high-load (or unknown-load) verify failure
+ * - `flaky` when the retry passes after an install failure or low-load failure
+ * - `regression` when the retry fails identically (same leg and non-empty failed steps, or same non-verify leg)
+ * - `unknown-failure` when a verify leg fails again with no parseable step names on either run
+ * - `changed-failure` when the retry fails on a different leg or different steps
+ */
+export function classifyRetryOutcome({ previous, passed, failedLeg, failedSteps = [] } = {}) {
+  if (!previous || previous.passed || !previous.failedLeg) return null;
+  const formatTarget = (leg, steps) => (steps?.length ? `${leg} [${steps.join(", ")}]` : leg);
+  if (passed) {
+    const load1 = previous.hostLoad?.loadavg?.[0];
+    const cpuCount = previous.hostLoad?.cpus;
+    const lowLoad = typeof load1 === "number" && typeof cpuCount === "number" && cpuCount > 0 && load1 < cpuCount;
+    const verdict = previous.failedLeg === "install" || lowLoad ? "flaky" : "flaky-under-load";
+    return {
+      verdict,
+      summary: `retry of ${formatTarget(previous.failedLeg, previous.failedSteps)} passed`,
+    };
+  }
+  const prevSteps = [...(previous.failedSteps ?? [])].sort();
+  const currSteps = [...(failedSteps ?? [])].sort();
+  const sameSteps = prevSteps.length === currSteps.length && prevSteps.every((step, index) => step === currSteps[index]);
+  const isVerifyLeg = failedLeg === "verify --release" || failedLeg === "verify --browser";
+  if (previous.failedLeg === failedLeg && isVerifyLeg && prevSteps.length === 0 && currSteps.length === 0) {
+    return {
+      verdict: "unknown-failure",
+      summary: `${failedLeg} failed again (no failing step names were parsed)`,
+    };
+  }
+  if (previous.failedLeg === failedLeg && sameSteps) {
+    return {
+      verdict: "regression",
+      summary: `${formatTarget(failedLeg, failedSteps)} failed identically on retry`,
+    };
+  }
+  return {
+    verdict: "changed-failure",
+    summary: `previous failure ${formatTarget(previous.failedLeg, previous.failedSteps)} changed to ${formatTarget(failedLeg, failedSteps)}`,
+  };
+}
 
 /** The configured gate, "local" or "ci". */
 export function releaseGate(config) {
@@ -208,14 +453,22 @@ export async function softwareChromium({ worktree, env, step }) {
 }
 
 function parseArguments(args) {
-  const known = new Set(["--no-attest", "--rerun"]);
+  const known = new Set(["--no-attest", "--rerun", "--rerun-failed"]);
   for (const arg of args) if (arg.startsWith("--") && !known.has(arg)) throw new Error(`release-gate: unknown option ${arg}`);
   const refs = args.filter(arg => !arg.startsWith("--"));
   if (refs.length > 1) throw new Error(`release-gate takes one commit, got ${refs.join(" ")}`);
-  return { ref: refs[0] ?? "HEAD", attest: !args.includes("--no-attest"), rerun: args.includes("--rerun") };
+  const rerun = args.includes("--rerun");
+  const rerunFailed = args.includes("--rerun-failed");
+  if (rerun && rerunFailed) throw new Error("release-gate: choose either --rerun or --rerun-failed");
+  return {
+    ref: refs[0] ?? "HEAD",
+    attest: !args.includes("--no-attest"),
+    rerun,
+    rerunFailed,
+  };
 }
 
-/** `package-kit release-gate [<ref>] [--rerun] [--no-attest]`; resolves to the exit code. */
+/** `package-kit release-gate [<ref>] [--rerun] [--rerun-failed] [--no-attest]`; resolves to the exit code. */
 export async function runReleaseGate(config, args = [], deps = {}) {
   const {
     env = process.env,
@@ -226,6 +479,9 @@ export async function runReleaseGate(config, args = [], deps = {}) {
     host = os.hostname().split(".")[0],
     softwareChromium: prepareChromium = softwareChromium,
     tokenSource,
+    kitVersion = KIT_VERSION,
+    loadavg = () => os.loadavg(),
+    cpus = () => os.availableParallelism?.() ?? os.cpus().length,
     stdout = process.stdout,
     stderr = process.stderr,
   } = deps;
@@ -255,7 +511,7 @@ export async function runReleaseGate(config, args = [], deps = {}) {
   // Records `passed` as the commit's status; resolves to the exit code.
   const attest = async ({ passed, seconds, browser }) => {
     if (!options.attest) return passed ? 0 : 1;
-    const description = statusDescription({ passed, host, platform, kitVersion: KIT_VERSION, seconds, log: logLabel, browser });
+    const description = statusDescription({ passed, host, platform, kitVersion, seconds, log: logLabel, browser });
     const posted = await github.postStatus(sha, { state: passed ? "success" : "failure", context, description });
     if (posted.ok) {
       print(`release-gate: recorded "${context}" = ${passed ? "success" : "failure"} on ${short}: ${description}`);
@@ -275,7 +531,8 @@ export async function runReleaseGate(config, args = [], deps = {}) {
     return fail(`release-gate: recording the status on ${short} failed: ${posted.message}`);
   };
 
-  if (!options.rerun && passedStore.has(sha)) {
+  const latestState = readGateState(recordDir, sha);
+  if (!options.rerun && passedStore.has(sha) && latestState?.passed !== false) {
     print(`release-gate: ${short} passed the release gate on this machine (${logLabel}); not running it again (--rerun does).`);
     if (!options.attest) return 0;
     const current = attestationState(await github.statuses(sha));
@@ -286,22 +543,43 @@ export async function runReleaseGate(config, args = [], deps = {}) {
     return attest({ passed: true, seconds: passedStore.get(sha) });
   }
 
+  const headSha = gitResult(config.root, ["rev-parse", "HEAD"], { env: gitEnv, allowFailure: true }).stdout?.trim() || null;
+  const drift = checkCommitPackageKitDrift(config.root, sha, { env: gitEnv, kitVersion, headSha });
+  if (drift.status === "stale") return fail(`release-gate: ${drift.message}.`);
+
   const browserConfigured = Boolean(config.verify?.browser);
   if (await lease(Math.max(config.verify?.slots ?? 1, browserConfigured ? config.verify?.browserSlots ?? 1 : 0), { env, purpose: "release-gate" })) return process.exitCode;
 
-  const tooOld = bunTooOld(localBunVersion());
+  if (drift.status !== "ok") stderr.write(`release-gate: warning: ${drift.message}.\n`);
+  const bunVersion = localBunVersion();
+  const tooOld = bunTooOld(bunVersion);
   if (tooOld) return fail(`release-gate: ${tooOld}.`);
+  const retryCheck = options.rerunFailed
+    ? validateRetryState(latestState, { kitVersion, bunVersion, platform, arch })
+    : { valid: false };
+  const previousState = retryCheck.valid ? latestState : null;
+  const retrying = Boolean(previousState);
+  const skipReleaseLeg = Boolean(
+    retrying
+    && Array.isArray(previousState.passedLegs)
+    && previousState.passedLegs.includes("verify --release")
+    && previousState.failedLeg !== "verify --release",
+  );
+  if (options.rerunFailed && !retrying) {
+    print(`release-gate: ${retryCheck.reason} for ${short}; running full gate.`);
+  }
   if (token && source && source !== "GITHUB_TOKEN") print(`release-gate: GITHUB_TOKEN unset; using ${source}.`);
   if (options.attest && !(await github.hasCommit(sha))) {
     print(`release-gate: GitHub does not have ${short} yet. The gate runs; push the commit, then run it again to record the attestation.`);
   }
 
   fs.mkdirSync(recordDir, { recursive: true });
-  const out = fs.openSync(logFile, "w");
+  const out = fs.openSync(logFile, retrying ? "a" : "w");
   const say = (text, stream = stdout) => {
     stream.write(text);
     fs.writeSync(out, typeof text === "string" ? text : Buffer.from(text));
   };
+  if (retrying) say(`\n--- retry (${new Date().toISOString()}) ---\n`);
   let stepEnv = { ...gitEnv, ...(token ? { GITHUB_TOKEN: token } : {}) };
   const signals = trapSignals();
   const started = Date.now();
@@ -310,22 +588,39 @@ export async function runReleaseGate(config, args = [], deps = {}) {
   const timed = async (name, run) => {
     const begun = Date.now();
     const code = await run();
-    record(name, code === 0, `${((Date.now() - begun) / 1000).toFixed(1)}s${code === 0 ? "" : `, exit ${code}`}`);
-    return code === 0;
+    const elapsed = (Date.now() - begun) / 1000;
+    record(name, code === 0, `${elapsed.toFixed(1)}s${code === 0 ? "" : `, exit ${code}`}`);
+    return { ok: code === 0, code, seconds: elapsed };
   };
   let chromium;
   let launches;
+  let lastStepOutput = "";
+  const passedLegs = [];
+  let failedLeg = null;
+  let failedCommand = null;
+  let failedSteps = [];
+  let failedExitCode = 0;
+  let failureLoad = null;
+  let releaseSeconds = skipReleaseLeg && typeof previousState?.releaseSeconds === "number" ? previousState.releaseSeconds : null;
   try {
     return await withCommitWorktree(config.root, sha, async worktree => {
       const step = (label, file, stepArgs, extraEnv = {}) => new Promise(resolve => {
+        lastStepOutput = "";
         if (signals.stopped) return resolve(1);
         say(`\n== ${label}: ${[file, ...stepArgs].join(" ")}\n`);
+        const appendOutput = chunk => {
+          const text = typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8");
+          lastStepOutput += text;
+          if (lastStepOutput.length > STEP_OUTPUT_CAP) lastStepOutput = lastStepOutput.slice(-STEP_OUTPUT_CAP);
+        };
         const child = spawn(file, stepArgs, { cwd: worktree, env: { ...stepEnv, ...extraEnv }, stdio: ["ignore", "pipe", "pipe"] });
         signals.track(child);
-        child.stdout.on("data", chunk => say(chunk));
-        child.stderr.on("data", chunk => say(chunk, stderr));
+        child.stdout.on("data", chunk => { appendOutput(chunk); say(chunk); });
+        child.stderr.on("data", chunk => { appendOutput(chunk); say(chunk, stderr); });
         child.on("error", error => {
-          say(`${file}: ${error.message}\n`, stderr);
+          const line = `${file}: ${error.message}\n`;
+          appendOutput(line);
+          say(line, stderr);
           resolve(127);
         });
         child.on("close", (code, signal) => {
@@ -334,9 +629,16 @@ export async function runReleaseGate(config, args = [], deps = {}) {
         });
       });
 
-      say(`release-gate: ${short} (${options.ref}) in ${worktree}, package-kit ${KIT_VERSION}, log ${logFile}\n`);
+      say(`release-gate: ${short} (${options.ref}) in ${worktree}, package-kit ${kitVersion}, log ${logFile}\n`);
       say(`release-gate: slotfather lease ${env.SLOTFATHER_LEASE ? `${env.SLOTFATHER_LEASE} (${env.SLOTFATHER_COUNT ?? "?"} slots)` : "none"}\n`);
-      let ok = await timed("install", () => step("install", "bun", ["install", "--frozen-lockfile"]));
+      const installRun = await timed("install", () => step("install", "bun", ["install", "--frozen-lockfile"]));
+      let ok = installRun.ok;
+      if (!ok) {
+        failedLeg = "install";
+        failedCommand = ["bun", "install", "--frozen-lockfile"];
+        failedExitCode = installRun.code;
+        failureLoad = { loadavg: loadavg(), cpus: cpus() };
+      }
       let commands = {};
       if (ok) {
         try {
@@ -354,35 +656,96 @@ export async function runReleaseGate(config, args = [], deps = {}) {
             record("software Chromium", false, "no Playwright");
             say("release-gate: verify.browser is configured, but this commit has no Playwright: the gate cannot start its Chromium with software compositing as CI did.\n", stderr);
             ok = false;
+            failedLeg = "software Chromium";
+            failedExitCode = 1;
           }
         } catch (error) {
           record("software Chromium", false, error.message);
           say(`release-gate: ${error.message}\n`, stderr);
           ok = false;
+          failedLeg = "software Chromium";
+          failedExitCode = 1;
         }
       }
-      ok = ok && await timed("verify --release", () => step("verify --release", ...commands.release));
+      if (ok) {
+        if (skipReleaseLeg) {
+          say("\nrelease-gate: skipping verify --release (passed in previous run; --rerun-failed)\n");
+          record("verify --release", true, "skipped (passed in previous run)");
+          passedLegs.push("verify --release");
+        } else {
+          const releaseRun = await timed("verify --release", () => step("verify --release", ...commands.release));
+          ok = releaseRun.ok;
+          if (ok) {
+            passedLegs.push("verify --release");
+            releaseSeconds = releaseRun.seconds;
+          } else {
+            failedLeg = "verify --release";
+            failedCommand = [commands.release[0], ...commands.release[1]];
+            failedSteps = parseFailedSteps(lastStepOutput);
+            failedExitCode = releaseRun.code;
+            failureLoad = { loadavg: loadavg(), cpus: cpus() };
+          }
+        }
+      }
       if (ok && commands.browser) {
-        ok = await timed("verify --browser", () => step("verify --browser", ...commands.browser));
+        const browserRun = await timed("verify --browser", () => step("verify --browser", ...commands.browser));
+        ok = browserRun.ok;
         launches = chromium.launches();
-        if (ok && launches === 0) {
+        if (!ok) {
+          failedLeg = "verify --browser";
+          failedCommand = [commands.browser[0], ...commands.browser[1]];
+          failedSteps = parseFailedSteps(lastStepOutput);
+          failedExitCode = browserRun.code;
+          failureLoad = { loadavg: loadavg(), cpus: cpus() };
+        } else if (launches === 0) {
           record("software Chromium launches", false, "none");
           say("release-gate: the browser checks started no Chromium through the software-compositing wrapper, so they did not run as on CI.\n", stderr);
           ok = false;
-        } else if (ok) {
+          failedLeg = "software Chromium launches";
+          failedExitCode = 1;
+          failureLoad = { loadavg: loadavg(), cpus: cpus() };
+        } else {
           record("software Chromium launches", true, `${launches} Chromium launches with ${SOFTWARE_SWITCHES.join(" ")}`);
+          passedLegs.push("verify --browser");
         }
       } else if (ok) {
         say("\nrelease-gate: no verify.browser in this commit's package-kit.config.mjs and no verify:browser script; no browser checks to run.\n");
       }
-      const seconds = (Date.now() - started) / 1000;
+      const attemptSeconds = (Date.now() - started) / 1000;
+      const totalSeconds = skipReleaseLeg && typeof releaseSeconds === "number" ? attemptSeconds + releaseSeconds : attemptSeconds;
       const passed = ok && !signals.stopped;
+      const classification = !signals.stopped && retrying
+        ? classifyRetryOutcome({ previous: previousState, passed, failedLeg, failedSteps })
+        : null;
       say(`\nrelease-gate ${short}:\n`);
       for (const { name, ok: good, detail } of results) say(`  ${good ? "ok  " : "FAIL"} ${name}${detail ? ` (${detail})` : ""}\n`);
-      say(`${passed ? "Passed" : signals.stopped ? `Stopped (${signals.stopped})` : "Failed"} in ${duration(seconds)}; log ${logFile}\n`);
+      if (classification) say(`  classification: ${classification.verdict} (${classification.summary})\n`);
+      if (!passed && !signals.stopped && failedLeg) {
+        say(`  failed leg: ${failedLeg}${failedSteps.length ? ` (steps: ${failedSteps.join(", ")})` : ""}\n`);
+        say(`  rerun failed leg: bunx package-kit release-gate ${short} --rerun-failed\n`);
+      }
+      say(`${passed ? "Passed" : signals.stopped ? `Stopped (${signals.stopped})` : "Failed"} in ${duration(attemptSeconds)}${skipReleaseLeg ? " (verify --release reused)" : ""}; log ${logFile}\n`);
       if (signals.stopped) return signals.exitCode();
-      if (passed) passedStore.add(sha, seconds);
-      return await attest({ passed, seconds, browser: launches });
+      writeGateState(recordDir, sha, {
+        version: 1,
+        sha,
+        updatedAt: new Date().toISOString(),
+        kitVersion,
+        bunVersion,
+        platform,
+        arch,
+        passed,
+        passedLegs,
+        releaseSeconds,
+        failedLeg,
+        failedCommand,
+        failedSteps,
+        exitCode: passed ? 0 : (failedExitCode || 1),
+        hostLoad: failureLoad ?? { loadavg: loadavg(), cpus: cpus() },
+        classification,
+      });
+      if (passed) passedStore.add(sha, totalSeconds);
+      return await attest({ passed, seconds: totalSeconds, browser: launches });
     }, { prefix: "package-kit-release-gate-", env: gitEnv });
   } finally {
     signals.dispose();

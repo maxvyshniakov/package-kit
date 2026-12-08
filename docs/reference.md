@@ -232,7 +232,7 @@ export default {
 | `check-changelog-entries <base>..<head>` | The [changelog-entry guard](#changelog-entries) on every commit of the range. Without `changelog.paths`, nothing. |
 | `commit-msg <message file>` | Runs from `.githooks/commit-msg`: the same guard on the commit being made. Skip once with `git commit --no-verify`. |
 | `release [<package>:]<patch\|minor\|major\|x.y.z> [--date=]` | Cuts `## Unreleased` into a version; sets `package.json`, `bun.lock` and the quick start. |
-| `release-gate [<ref>] [--rerun] [--no-attest]` | The local [release gate](#release-gate) on a commit (default `HEAD`): a clean worktree, frozen install, `verify --release`, `verify --browser` with Chromium in software compositing; records the commit status `Library checks (local, <os>-<arch>)`, such as `(local, darwin-arm64)`. `--mode` prints `release.gate`. |
+| `release-gate [<ref>] [--rerun \| --rerun-failed] [--no-attest]` | The local [release gate](#release-gate) on a commit (default `HEAD`): refuses when the loaded kit is older than the target commit's pinned version, then runs a clean worktree, frozen install, `verify --release`, and `verify --browser --release` with Chromium in software compositing; records the commit status `Library checks (local, <os>-<arch>)`, such as `(local, darwin-arm64)`, and per-commit outcome state in `.git/package-kit-gate/<sha>.state.json`. `--rerun-failed` retries from the failed leg, skipping already-passed legs and classifying the retry (`flaky-under-load`, `flaky`, `regression`, `changed-failure`, `unknown-failure`). `--mode` prints `release.gate`. |
 | `ci-gate` | In a workflow job that needs the checks (`deploy-storybook.yml`): writes `run=true` under gate `local`, or under gate `ci` when every job in `PACKAGE_KIT_NEEDS` (the caller's `toJSON(needs)`) passed. |
 | `publish [--resume]` / `publish --prerelease <preid> --dist-tag <tag> [--ref <ref>] [--dry-run]` | Release mode: HEAD must be `origin/main` by SHA (any branch, worktree or detached HEAD); the [release gate](#release-gate) on that commit: a passed `release-gate` status (gate `local`) or the checks workflow (gate `ci`), not inside Actions; publishes to `publish.registry` ([npmjs.org](#publishing-to-npmjsorg) packs one archive and checks it first), waits until every registry serves the version, tags `v<version>` (GH007 recovery printed when the tag push is declined), then requests `publish.notify`. `--resume` finishes a partial publication: the registries still missing the version, then the tag. [Prerelease mode](#prerelease-publishing): archives a captured commit (`HEAD` or `--ref`), bumps `X.Y.Z-<preid>.N` from the registry, skips the release gate, never tags or mutates the checkout, refuses `--dist-tag latest`, and prints the published version on the last line of stdout. |
 | `notify` | Requests `publish.notify`'s workflows again. |
@@ -613,7 +613,7 @@ bun run release:publish
 `package-kit release-gate [<ref>]` (default `HEAD`) runs under one slotfather lease (the larger of `verify.slots` and
 `verify.browserSlots`):
 
-1. the Bun floor and the token, before any install;
+1. the Bun floor, package-kit drift against the target commit's `bun.lock`/`package.json` (refusing when the loaded kit is older than the target pin, warning on other drift), and the token, before any install;
 2. a clean temporary worktree of the exact commit and `bun install --frozen-lockfile`;
 3. when the commit has Playwright: `bunx playwright install --no-shell chromium` (as `browser.yml` does), then a mirror
    of Playwright's browsers directory in which every Chromium executable starts the real one with `--disable-gpu`.
@@ -623,7 +623,7 @@ bun run release:publish
    `gpu_compositing: disabled_software`; on a Mac the same Chromium reports `enabled` (Metal) without the switch.
    `PACKAGE_KIT_CHROMIUM_SWITCHES` names the switches for a runner that starts a browser of its own;
 4. `bun run verify -- --release`;
-5. `bun run verify -- --browser` when the commit's config declares `verify.browser`. The gate fails if that starts no
+5. `bun run verify -- --browser --release` when the commit's config declares `verify.browser` (or `bun run verify:browser -- --release` for kit-backed scripts). The gate fails if that starts no
    Chromium through the mirror, and fails if the commit declares browser checks but has no Playwright.
 
 On a pass it records the commit status `Library checks (local, darwin-arm64)` (the gate's `<os>-<arch>`, in Node's
@@ -631,11 +631,14 @@ names) and, with the same state, the deprecated `Library checks (local, macOS)` 
 and older wrote, so a branch protection rule requiring the old name keeps passing; the next batched minor release stops
 writing the old name. The status carries a summary: host, duration, kit version,
 the number of software-compositing Chromium launches, and the local log, `.git/package-kit-gate/<sha>.log`. A failure
-records `failure`. Without a token with `repo` scope it refuses to start.
+records `failure` and writes `.git/package-kit-gate/<sha>.state.json` (failed leg, command, failed step names, exit code,
+host load, and environment metadata). Without a token with `repo` scope it refuses to start.
 
 A commit that passed is listed in `.git/package-kit-gate/passed` and is not run again: a commit GitHub did not have yet
-passes, and the run after the push only records its status. `--rerun` runs it again; `--no-attest` records nothing on
-GitHub.
+passes, and the run after the push only records its status. `--rerun` runs the full gate again; `--rerun-failed` retries
+from the failed leg using the saved state (skipping `verify --release` when it already passed, appending to the log, and
+classifying the outcome as `flaky-under-load`, `flaky`, `regression`, `changed-failure`, or `unknown-failure`);
+`--no-attest` records nothing on GitHub.
 
 `publish` reads the commit's newest `Library checks (local, …)` status and refuses unless it is `success`: missing,
 pending and failed statuses each name the command to run. Inside GitHub Actions, as in Data Grid's automated catalog

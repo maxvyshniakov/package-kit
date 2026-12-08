@@ -19,7 +19,16 @@ import {
   yieldSlots as defaultYieldSlots,
 } from "./slotfather.mjs";
 import { hostPlatform } from "./verified-tree.mjs";
-import { WORKER_MEMORY_GIB, unitTestWorkers, verifyCores, verifyMemory } from "./verify/budget.mjs";
+import {
+  SMALL_HOST_MAX_CORES,
+  WORKER_MEMORY_GIB,
+  browserEffectiveSlots,
+  browserMaxConcurrent,
+  hostCpuCount,
+  unitTestWorkers,
+  verifyCores,
+  verifyMemory,
+} from "./verify/budget.mjs";
 import { cgroupMemory, markedProcesses, sampleMemory, startReaper, stepProcesses } from "./verify/processes.mjs";
 import { printSummary, startProcess } from "./verify/run.mjs";
 import {
@@ -36,10 +45,14 @@ import {
 } from "./verify/steps.mjs";
 
 export {
+  SMALL_HOST_MAX_CORES,
   WORKER_MEMORY_GIB,
+  browserEffectiveSlots,
+  browserMaxConcurrent,
   cgroupMemory,
   chain,
   cheapTier,
+  hostCpuCount,
   markedProcesses,
   normalizeSteps,
   printSummary,
@@ -132,7 +145,7 @@ export function writeTreeCache(cacheDir, tree, platform = hostPlatform(), keys =
 /** Runs the gate in `root`; sets process.exitCode rather than exiting, so piped output drains. */
 export async function runVerify(config, {
   release = false, browser = false, changed = false, base = "HEAD", plan = false, json = false,
-  reuse = true, reuseDir, steps: declaredSteps, onLine, maxCores = Infinity, env = process.env, keepGoing = false,
+  reuse = true, reuseDir, steps: declaredSteps, onLine, maxCores = Infinity, hostCpus, env = process.env, keepGoing = false,
 } = {}) {
   let planned = null;
   let baseSteps = declaredSteps;
@@ -202,8 +215,9 @@ export async function runVerify(config, {
   // REPEAT_SIGNAL_MS of the first is the same keypress.
   const interrupt = new AbortController();
   let interrupted = 0;
+  const signalHandlers = new Map();
   for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) {
-    process.on(signal, () => {
+    const handler = () => {
       if (!interrupt.signal.aborted) {
         console.log(`\nverify: ${signal}, stopping the running steps`);
         interrupted = Date.now();
@@ -213,10 +227,18 @@ export async function runVerify(config, {
       if (Date.now() - interrupted < REPEAT_SIGNAL_MS) return;
       for (const handle of running) handle.stop("SIGKILL");
       process.exit(128 + os.constants.signals[signal]);
-    });
+    };
+    signalHandlers.set(signal, handler);
+    process.on(signal, handler);
   }
+  const cpus = hostCpuCount({ cpus: hostCpus });
+  const hasBrowserSteps = browser || steps.some(step => step.browser);
+  const maxConcurrent = browserMaxConcurrent({ browser, cpus });
+  const browserLimit = browserMaxConcurrent({ browser: hasBrowserSteps, cpus });
+  const effectiveSlots = browserEffectiveSlots(runSlots(env), { browser, cpus });
   const memoryText = Number.isFinite(memory) ? `, ${memory.toFixed(1)} GiB` : "";
-  console.log(`verify: ${cores} cores${memoryText}${steps.some(step => step.usesCores) ? `, ${workers} workers for the steps that use them` : ""}`);
+  const capText = Number.isFinite(browserLimit) ? `, browser concurrency capped to ${browserLimit} (${cpus} cores <= ${SMALL_HOST_MAX_CORES})` : "";
+  console.log(`verify: ${cores} cores${memoryText}${steps.some(step => step.usesCores) ? `, ${workers} workers for the steps that use them` : ""}${capText}`);
   const started = Date.now();
   const tails = new Map();
   const handles = new Map();
@@ -234,21 +256,27 @@ export async function runVerify(config, {
         },
       }
     : {};
-  const results = await runSteps(steps, step => {
-    console.log(`  start ${step.name} (${((Date.now() - started) / 1000).toFixed(1)}s)`);
-    const handle = startProcess(step, { root: config.root, running, mark: `${RUN_MARK}.${steps.indexOf(step)}`, processes: () => memorySamples.processes(step.name), onLine, environment: env });
-    tails.set(step.name, handle.tail);
-    handles.set(step.name, handle);
-    if (handle.pid) {
-      groups.set(handle.pid, step.name);
-      reaper.add(handle.pid);
-      handle.done.then(() => {
-        groups.delete(handle.pid);
-        reaper.remove(handle.pid);
-      });
-    }
-    return handle;
-  }, { signal: interrupt.signal, memory, slots: runSlots(env), keepGoing, reused, ...yieldOpts });
+  let results;
+  try {
+    results = await runSteps(steps, step => {
+      console.log(`  start ${step.name} (${((Date.now() - started) / 1000).toFixed(1)}s)`);
+      const stepSlots = step.browser ? browserEffectiveSlots(effectiveSlots, { browser: true, cpus }) : effectiveSlots;
+      const handle = startProcess(step, { root: config.root, running, mark: `${RUN_MARK}.${steps.indexOf(step)}`, processes: () => memorySamples.processes(step.name), onLine, environment: env, slots: stepSlots });
+      tails.set(step.name, handle.tail);
+      handles.set(step.name, handle);
+      if (handle.pid) {
+        groups.set(handle.pid, step.name);
+        reaper.add(handle.pid);
+        handle.done.then(() => {
+          groups.delete(handle.pid);
+          reaper.remove(handle.pid);
+        });
+      }
+      return handle;
+    }, { signal: interrupt.signal, memory, slots: effectiveSlots, maxConcurrent, browserMaxConcurrent: browserLimit, keepGoing, reused, ...yieldOpts });
+  } finally {
+    for (const [signal, handler] of signalHandlers) process.off(signal, handler);
+  }
   const peak = memorySamples.stop();
   reaper.done();
   if (checkout) {

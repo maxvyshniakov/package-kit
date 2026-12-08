@@ -129,6 +129,7 @@ export async function main(args) {
     ...step,
     name: id,
     needs: step.needs.map(name => `${suite}:${encodeURIComponent(name)}`),
+    ...(suite === 'browser' ? { browser: true } : {}),
     ...(suite === 'browser' && normalIds.length ? { after: normalIds } : {}),
   }));
   if (values.base !== undefined) {
