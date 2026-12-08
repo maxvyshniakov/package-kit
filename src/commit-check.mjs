@@ -73,9 +73,9 @@ export async function verifyCommands(worktree) {
   const scripts = readPackageScripts(worktree);
   const configBrowser = fs.existsSync(path.join(worktree, CONFIG_FILE)) && Boolean((await loadConfig(worktree)).verify?.browser);
   const browser = scripts["verify:browser"]
-    ? ["bun", ["run", "verify:browser"]]
+    ? ["bun", ["run", "verify:browser", "--", "--release"]]
     : configBrowser
-      ? ["bun", ["run", "verify", "--", "--browser"]]
+      ? ["bun", ["run", "verify", "--", "--browser", "--release"]]
       : undefined;
   return { release: verifyFromScripts(worktree, scripts, true), browser };
 }

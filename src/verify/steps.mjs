@@ -162,7 +162,7 @@ export function sizeSteps(steps, { workers, workerMemory = WORKER_MEMORY_GIB }) 
 }
 
 async function runStepGroup(steps, start, {
-  now = Date.now, signal, memory = Infinity, slots = Infinity, keepGoing = false,
+  now = Date.now, signal, memory = Infinity, slots = Infinity, maxConcurrent = Infinity, keepGoing = false,
   reused = new Set(), yieldRequested, yieldSlots, initialResults = [],
 } = {}) {
   const results = new Map(initialResults.map(row => [row.name, row]));
@@ -212,6 +212,7 @@ async function runStepGroup(steps, start, {
       // Once a slot-taking step waits, later ones wait behind it: a big step is not starved by small ones.
       let slotWaiting = false;
       for (const step of halted ? [] : steps) {
+        if (running.size >= maxConcurrent) break;
         if (results.has(step.name) || running.has(step.name) || !ready(step)) continue;
         const needed = step.memory ?? 0;
         if (running.size && held + needed > memory) continue;

@@ -4,6 +4,16 @@ Versions and release rules: [README.md](README.md#versioning).
 
 ## Unreleased
 
+### Added
+
+- `release-gate`: record per-leg outcome state (passed legs, failed leg/command, parsed failed step names, exit code, host load) in `.git/package-kit-gate/<sha>.state.json`, and support `--rerun-failed` to skip already-passed legs, rerun only the failed leg, and classify retry outcomes as `flaky-under-load`, `regression`, or `changed-failure` (#32).
+
+### Fixed
+
+- `verify --browser`: cap concurrent browser shard execution (and effective slots) to `1` on hosts with `<= 5` CPUs so parallel browser shards do not thrash small VMs (#31).
+- `release-gate`: check the target commit's `@maxvyshniakov/package-kit` pin / `bun.lock` version before running, refusing with a `bun install` hint when the loaded `package-kit` is older than the target commit and warning on other version drift (#31).
+- `release-gate`: pass `--release` to the browser verification leg (`verify -- --browser --release` / `verify:browser -- --release`) (#24).
+
 ## 1.3.0 - 2026-12-08
 
 ### Changed

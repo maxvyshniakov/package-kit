@@ -7,7 +7,8 @@ import test from "node:test";
 
 import { withDefaults } from "../src/config.mjs";
 import { runSlots } from "../src/slotfather.mjs";
-import { unitTestWorkers, verifyCores, verifyMemory } from "../src/verify/budget.mjs";
+import { runVerify } from "../src/verify.mjs";
+import { browserEffectiveSlots, browserMaxConcurrent, unitTestWorkers, verifyCores, verifyMemory } from "../src/verify/budget.mjs";
 import { cgroupMemory, markedProcesses, stepProcesses } from "../src/verify/processes.mjs";
 import { chain, normalizeSteps, runSteps, sizeSteps, verifySteps } from "../src/verify/steps.mjs";
 import { kitRoot, tempRepository } from "./fixtures.mjs";
@@ -659,6 +660,94 @@ test("the run's slots: SLOTFATHER_COUNT under a lease, else one", () => {
   // Without a lease (a CI runner), slot-taking steps run one at a time.
   assert.equal(runSlots({ SLOTFATHER_COUNT: "2" }), 1);
   assert.equal(runSlots({}), 1);
+});
+
+test("verify --browser caps shard concurrency to 1 on <= 5-core hosts and preserves concurrency on > 5 cores", async () => {
+  assert.equal(browserMaxConcurrent({ browser: true, cpus: 5 }), 1);
+  assert.equal(browserMaxConcurrent({ browser: true, cpus: 4 }), 1);
+  assert.equal(browserMaxConcurrent({ browser: true, cpus: 6 }), Infinity);
+  assert.equal(browserMaxConcurrent({ browser: false, cpus: 4 }), Infinity);
+  assert.equal(browserEffectiveSlots(3, { browser: true, cpus: 5 }), 1);
+  assert.equal(browserEffectiveSlots(3, { browser: true, cpus: 6 }), 3);
+  assert.equal(browserEffectiveSlots(3, { browser: false, cpus: 5 }), 3);
+
+  const steps = [
+    { name: "browser 1/2", needs: [], slots: 1 },
+    { name: "browser 2/2", needs: [], slots: 1 },
+  ];
+  const smallHost = fakeStarts();
+  const smallRun = runSteps(steps, smallHost.start, {
+    now: () => 0,
+    slots: browserEffectiveSlots(2, { browser: true, cpus: 5 }),
+    maxConcurrent: browserMaxConcurrent({ browser: true, cpus: 5 }),
+  });
+  assert.deepEqual(smallHost.started, ["browser 1/2"], "<= 5 cores starts only one browser shard at a time");
+  await smallHost.settle("browser 1/2", true);
+  assert.deepEqual(smallHost.started, ["browser 1/2", "browser 2/2"]);
+  await smallHost.settle("browser 2/2", true);
+  await smallRun;
+
+  const largeHost = fakeStarts();
+  const largeRun = runSteps(steps, largeHost.start, {
+    now: () => 0,
+    slots: browserEffectiveSlots(2, { browser: true, cpus: 6 }),
+    maxConcurrent: browserMaxConcurrent({ browser: true, cpus: 6 }),
+  });
+  assert.deepEqual(largeHost.started, ["browser 1/2", "browser 2/2"], "> 5 cores runs browser shards concurrently");
+  await largeHost.settle("browser 1/2", true);
+  await largeHost.settle("browser 2/2", true);
+  await largeRun;
+
+  // End-to-end through runVerify with two browser shards that record overlap via lock files.
+  const repo = tempRepository({
+    "package.json": { name: "fake-browser", version: "0.0.0", type: "module" },
+    "package-kit.config.mjs": `export default { verify: {
+  steps: [{ name: "lint", command: ["run", "lint"] }],
+  browser: [
+    { name: "browser 1/2", command: ["run", "shard1"], slots: 1 },
+    { name: "browser 2/2", command: ["run", "shard2"], slots: 1 },
+  ],
+} };\n`,
+  });
+  try {
+    const bin = path.join(repo.root, "bin");
+    const activeDir = path.join(repo.root, "active");
+    const eventsLog = path.join(repo.root, "events.log");
+    fs.mkdirSync(bin);
+    fs.mkdirSync(activeDir);
+    fs.writeFileSync(path.join(bin, "bun"), `#!/bin/sh
+name="$2"
+touch "${activeDir}/$name"
+count=$(ls -1 "${activeDir}" | wc -l | tr -d ' ')
+echo "$name $count" >> "${eventsLog}"
+sleep 0.15
+rm -f "${activeDir}/$name"
+`, { mode: 0o755 });
+    const env = {
+      ...process.env,
+      PATH: `${bin}:${process.env.PATH}`,
+      PACKAGE_KIT_VERIFY_CORES: "4",
+      PACKAGE_KIT_VERIFY_MEMORY_GIB: "16",
+      SLOTFATHER_LEASE: "test",
+      SLOTFATHER_COUNT: "2",
+    };
+    const config = {
+      root: repo.root,
+      ...withDefaults((await import(`${path.join(repo.root, "package-kit.config.mjs")}?${Date.now()}`)).default),
+    };
+    const maxObserved = () => Math.max(...fs.readFileSync(eventsLog, "utf8").trim().split("\n").map(line => Number(line.split(" ")[1])));
+
+    const capped = await runVerify(config, { browser: true, reuse: false, hostCpus: 5, env });
+    assert.equal(capped.exit, 0);
+    assert.equal(maxObserved(), 1, "5-core host never overlaps browser shards");
+
+    fs.rmSync(eventsLog, { force: true });
+    const uncapped = await runVerify(config, { browser: true, reuse: false, hostCpus: 6, env });
+    assert.equal(uncapped.exit, 0);
+    assert.equal(maxObserved(), 2, "6-core host preserves parallel browser shards");
+  } finally {
+    repo.cleanup();
+  }
 });
 
 test("verify modules stay under 300 lines and only slotfather.mjs touches slotfather or SLOTFATHER_*", () => {

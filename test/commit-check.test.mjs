@@ -98,11 +98,11 @@ test("verifyCommands resolves release and browser commands for modern, historica
   try {
     assert.deepEqual(await verifyCommands(modern.root), {
       release: ["bun", ["run", "verify", "--", "--release"]],
-      browser: ["bun", ["run", "verify", "--", "--browser"]],
+      browser: ["bun", ["run", "verify", "--", "--browser", "--release"]],
     });
     assert.deepEqual(await verifyCommands(historical.root), {
       release: ["bun", ["run", "verify", "--", "--release"]],
-      browser: ["bun", ["run", "verify:browser"]],
+      browser: ["bun", ["run", "verify:browser", "--", "--release"]],
     });
     assert.deepEqual(await verifyCommands(legacyScript.root), {
       release: ["node", ["scripts/verify.mjs", "--release"]],
