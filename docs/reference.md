@@ -315,38 +315,53 @@ repository wires fast push-gate checks, deep fuzzing, and failing-seed replays t
 no new runtime dependency or custom check helper: the existing `{ name, command, needs, memory, usesCores, workers,
 timeout, slots }` step shape (and Lanefather's `[[checks.steps]]`) already runs consumer-declared oracle steps.
 
-- **Dependencies:** pin `@tanstack/oracles` to an exact version (for example `"0.0.1"`, no `^` or `~`) alongside
-  `fast-check` in the consumer's `devDependencies` only. `@maxvyshniakov/package-kit` stays dependency-free (zero
-  `dependencies` and zero `devDependencies`); its own property suite lives in `test/properties.test.mjs` using a
-  small deterministic seeded PRNG under `node:test` (`SEED=<int>` override).
+- **Dependencies:** pin both `@tanstack/oracles` (for example `"0.0.1"`) and `fast-check` to exact versions (no `^` or `~`,
+  so `Replay:` seeds stay reproducible across installs) in the consumer's `devDependencies` only.
+  `@maxvyshniakov/package-kit` stays dependency-free (zero `dependencies` and zero `devDependencies`); its own
+  property suite lives in `test/properties.test.mjs` using a small deterministic seeded PRNG under `node:test`
+  (`SEED=<int>` override).
 - **File layout:** place oracle suites as `*.oracle.test.ts` inside an `oracles/` directory beside the module under
-  test, with sibling `*-model.ts` reference models (matching Lanefather's full-review classification). Exclude
-  `*.oracle.test.ts` from any `bun test` glob so the fast unit runner never executes them directly.
+  test, with sibling `*-model.ts` reference models (matching Lanefather's full-review classification). Keep
+  `*.oracle.test.ts` out of `bun test` (for example by naming unit test globs explicitly or ignoring `**/oracles/**` in
+  `bunfig.toml` / Vitest config) so the fast unit runner never executes them directly.
 - **Fast push gate (`bun run verify` / `.lanefather.toml` `[[checks.steps]]`):** declare an `oracles` step running
-  only deterministic units—fixed-seed, calibration, and determinism tests—so pushes stay fast and reproducible:
+  only deterministic units—fixed-seed, calibration, and determinism tests—so pushes stay fast and reproducible.
+  Every deterministic oracle `it(...)` title must include one of the agreed tokens (`fixed seed`, `calibration`, or
+  `determinism`), and `--passWithNoTests=false` ensures a renamed title fails loudly instead of exiting `0` with zero
+  tests run:
 
   ```js
-  // package-kit.config.mjs (or the equivalent [[checks.steps]] entry in .lanefather.toml)
+  // package-kit.config.mjs
   { name: "oracles", command: ["run", "test:oracles"], memory: 0.6 }
+  ```
+
+  ```toml
+  # .lanefather.toml equivalent
+  [[checks.steps]]
+  name = "oracles"
+  command = ["bun", "run", "test:oracles"]
+  inputs = ["src/**", "package.json", "bun.lock"]
+  memory = 0.6
   ```
 
   ```json
   {
     "scripts": {
-      "test:oracles": "vitest run --dir src oracle.test -t 'fixed seed|calibration|determinism'"
+      "test:oracles": "vitest run --passWithNoTests=false --dir src oracle.test -t 'fixed seed|calibration|determinism'",
+      "test:oracles:deep": "ORACLE_RUNS_MULTIPLIER=25 vitest run --dir src oracle.test"
     }
   }
   ```
 
   Alternatively, pin `ORACLE_SEED` for deterministic runs when the suite reads it.
-- **Deep fuzzing (on demand / nightly):** run the full oracle suite—including random-seed units—with
-  `ORACLE_RUNS_MULTIPLIER=25`, plus `oracle-gaps` to track coverage gaps. Never put deep fuzzing or `oracle-gaps` in
-  the push gate, and parse the `oracle-gaps` summary output because it exits `0` even when gaps are reported.
+- **Deep fuzzing (on demand / nightly):** run `bun run test:oracles:deep` (`ORACLE_RUNS_MULTIPLIER=25`, including
+  random-seed units) plus `bunx oracle-gaps` to track coverage gaps. Never put deep fuzzing or `oracle-gaps` in
+  the push gate, and parse the `oracle-gaps` summary output because it exits `0` even when gaps are reported. Nightly
+  fuzzing failures open tracking issues rather than blocking pushes.
 - **Failing-seed replay contract:**
   1. Copy the verbatim `Replay:` line from the failure output into the tracking issue.
   2. Reduce the failing sequence to a minimal hand-run reproducer before filing a product bug.
   3. Add the shrunk history to the module's constructed histories so the regression stays covered deterministically.
-  4. Nightly fuzzing failures open issues rather than blocking pushes.
 
 ## Friction journal
 
