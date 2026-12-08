@@ -14,12 +14,20 @@ Versions and release rules: [README.md](README.md#versioning).
 - Document the shared `@tanstack/oracles` convention (`docs/reference.md`: exact devDependency pin, `oracles/*.oracle.test.ts` + `*-model.ts` layout, deterministic push-gate `oracles` step vs nightly `ORACLE_RUNS_MULTIPLIER=25` + `oracle-gaps`, and the failing-seed `Replay:` contract) (#35).
 - Add dependency-free deterministic seeded property tests (`test/properties.test.mjs`, `SEED` override) covering `runSteps` DAG/cheap-tier/failure/slot/memory/worker scheduling, `semver` total ordering, compound ranges and `nextVersion`, `glob` agreement with an independent recursive reference matcher, `changelog` parse/format round-trip stability, and `maskJs` length, newline and comment/string masking semantics (#36).
 - `release-gate`: record per-leg outcome state (passed legs, failed leg/command, parsed failed step names, exit code, host load, environment metadata) in `.git/package-kit-gate/<sha>.state.json`, and support `--rerun-failed` to skip already-passed legs, rerun only the failed leg, and classify retry outcomes as `flaky-under-load`, `flaky`, `regression`, `changed-failure`, or `unknown-failure` (#32).
+- Add reusable workflow `.github/workflows/update-package-kit.yml` to bump `@maxvyshniakov/package-kit` and workflow refs in consumer repositories, sync managed hooks when present, run `bun run verify`, and push directly when green or open a pull request on failure (#30).
+- Add an optional `notify` job in `.github/workflows/release-npm.yml` (gated on `vars.PACKAGE_KIT_CONSUMERS` and `secrets.DISPATCH_TOKEN`) that sends `repository_dispatch` (`package-kit-released`) with the published version to configured consumer repositories (#30).
+- Export `./safari` (`./src/safari.mjs`) from `package.json` (#24).
+
+### Changed
+
+- Bump pinned `actions/checkout` references across `.github/workflows/*.yml` and `docs/templates/*.yml` to `3d3c42e5aac5ba805825da76410c181273ba90b1` (`v7.0.1`, Node 24 compatible) (#24).
 
 ### Fixed
 
 - `verify --browser` and `package-kit-lane`: cap concurrent browser shard execution (and effective slots) to `1` on hosts with `<= 5` CPUs so parallel browser shards do not thrash small VMs (#31).
 - `release-gate`: check the target commit's `@maxvyshniakov/package-kit` pin / `bun.lock` version before running, refusing with a `bun install` hint when the loaded `package-kit` is older than the target commit and warning on other version drift (#31).
 - `release-gate`: pass `--release` to the browser verification leg (`verify -- --browser --release` / `verify:browser -- --release` for kit-backed scripts) (#24).
+- `check-changelogs` rejects `- Breaking:` bullets (case-insensitive) placed outside a `### Breaking` section and instructs moving them under `### Breaking` (with `No transition period:` when under `## Unreleased`) (#24).
 
 ## 1.3.0 - 2026-12-08
 
