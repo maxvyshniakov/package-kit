@@ -698,14 +698,52 @@ test("verify --browser caps shard concurrency to 1 on <= 5-core hosts and preser
   await largeHost.settle("browser 2/2", true);
   await largeRun;
 
-  // End-to-end through runVerify with two browser shards that record overlap via lock files.
+  const slotlessSteps = [
+    { name: "browser 1/2", needs: [] },
+    { name: "browser 2/2", needs: [] },
+  ];
+  const smallSlotless = fakeStarts();
+  const smallSlotlessRun = runSteps(slotlessSteps, smallSlotless.start, {
+    now: () => 0,
+    slots: 2,
+    maxConcurrent: browserMaxConcurrent({ browser: true, cpus: 5 }),
+  });
+  assert.deepEqual(smallSlotless.started, ["browser 1/2"], "maxConcurrent serialises slot-less browser steps on <= 5 cores");
+  await smallSlotless.settle("browser 1/2", true);
+  assert.deepEqual(smallSlotless.started, ["browser 1/2", "browser 2/2"]);
+  await smallSlotless.settle("browser 2/2", true);
+  await smallSlotlessRun;
+
+  // Mixed verify + browser steps (package-kit-lane path): verify steps run concurrently, browser steps cap at 1 on <= 5 cores.
+  const laneMixed = [
+    { name: "verify:lint", needs: [] },
+    { name: "verify:test", needs: [] },
+    { name: "browser:shard1", needs: [], browser: true, after: ["verify:lint", "verify:test"] },
+    { name: "browser:shard2", needs: [], browser: true, after: ["verify:lint", "verify:test"] },
+  ];
+  const laneRun = fakeStarts();
+  const lanePromise = runSteps(laneMixed, laneRun.start, {
+    now: () => 0,
+    slots: 2,
+    browserMaxConcurrent: browserMaxConcurrent({ browser: true, cpus: 5 }),
+  });
+  assert.deepEqual(laneRun.started, ["verify:lint", "verify:test"], "normal verify steps stay parallel on <= 5 cores");
+  await laneRun.settle("verify:lint", true);
+  await laneRun.settle("verify:test", true);
+  assert.deepEqual(laneRun.started, ["verify:lint", "verify:test", "browser:shard1"], "browser steps on lane path cap at 1 on <= 5 cores");
+  await laneRun.settle("browser:shard1", true);
+  assert.deepEqual(laneRun.started, ["verify:lint", "verify:test", "browser:shard1", "browser:shard2"]);
+  await laneRun.settle("browser:shard2", true);
+  await lanePromise;
+
+  // End-to-end through runVerify with two slot-less browser shards and deterministic barrier synchronization.
   const repo = tempRepository({
     "package.json": { name: "fake-browser", version: "0.0.0", type: "module" },
     "package-kit.config.mjs": `export default { verify: {
   steps: [{ name: "lint", command: ["run", "lint"] }],
   browser: [
-    { name: "browser 1/2", command: ["run", "shard1"], slots: 1 },
-    { name: "browser 2/2", command: ["run", "shard2"], slots: 1 },
+    { name: "browser 1/2", command: ["run", "shard1"] },
+    { name: "browser 2/2", command: ["run", "shard2"] },
   ],
 } };\n`,
   });
@@ -715,16 +753,44 @@ test("verify --browser caps shard concurrency to 1 on <= 5-core hosts and preser
     const eventsLog = path.join(repo.root, "events.log");
     fs.mkdirSync(bin);
     fs.mkdirSync(activeDir);
-    fs.writeFileSync(path.join(bin, "bun"), `#!/bin/sh
-name="$2"
-touch "${activeDir}/$name"
-count=$(ls -1 "${activeDir}" | wc -l | tr -d ' ')
-echo "$name $count" >> "${eventsLog}"
-sleep 0.15
-rm -f "${activeDir}/$name"
+    fs.writeFileSync(path.join(bin, "bun"), `#!${process.execPath}
+import fs from "node:fs";
+import path from "node:path";
+const name = process.argv[3];
+const activeDir = ${JSON.stringify(activeDir)};
+const eventsLog = ${JSON.stringify(eventsLog)};
+const mine = path.join(activeDir, name);
+const expectOverlap = process.env.TEST_EXPECT_OVERLAP === "1";
+fs.writeFileSync(mine, "");
+const record = () => {
+  const count = fs.readdirSync(activeDir).length;
+  fs.appendFileSync(eventsLog, name + " " + count + "\\n");
+  return count;
+};
+const finish = () => {
+  try { fs.unlinkSync(mine); } catch {}
+  process.exit(0);
+};
+const count = record();
+if (!expectOverlap || count >= 2) {
+  finish();
+} else {
+  const watcher = fs.watch(activeDir, () => {
+    if (record() >= 2) {
+      clearTimeout(timer);
+      watcher.close();
+      finish();
+    }
+  });
+  const timer = setTimeout(() => {
+    watcher.close();
+    finish();
+  }, 2000);
+}
 `, { mode: 0o755 });
+    const baseEnv = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith("SLOTFATHER_")));
     const env = {
-      ...process.env,
+      ...baseEnv,
       PATH: `${bin}:${process.env.PATH}`,
       PACKAGE_KIT_VERIFY_CORES: "4",
       PACKAGE_KIT_VERIFY_MEMORY_GIB: "16",
@@ -736,15 +802,22 @@ rm -f "${activeDir}/$name"
       ...withDefaults((await import(`${path.join(repo.root, "package-kit.config.mjs")}?${Date.now()}`)).default),
     };
     const maxObserved = () => Math.max(...fs.readFileSync(eventsLog, "utf8").trim().split("\n").map(line => Number(line.split(" ")[1])));
+    const listenersBefore = process.listenerCount("SIGINT");
 
     const capped = await runVerify(config, { browser: true, reuse: false, hostCpus: 5, env });
     assert.equal(capped.exit, 0);
-    assert.equal(maxObserved(), 1, "5-core host never overlaps browser shards");
+    assert.equal(maxObserved(), 1, "5-core host never overlaps slot-less browser shards");
 
     fs.rmSync(eventsLog, { force: true });
-    const uncapped = await runVerify(config, { browser: true, reuse: false, hostCpus: 6, env });
+    const uncapped = await runVerify(config, {
+      browser: true,
+      reuse: false,
+      hostCpus: 6,
+      env: { ...env, TEST_EXPECT_OVERLAP: "1" },
+    });
     assert.equal(uncapped.exit, 0);
-    assert.equal(maxObserved(), 2, "6-core host preserves parallel browser shards");
+    assert.equal(maxObserved(), 2, "6-core host preserves parallel slot-less browser shards");
+    assert.equal(process.listenerCount("SIGINT"), listenersBefore, "runVerify cleans up signal listeners");
   } finally {
     repo.cleanup();
   }

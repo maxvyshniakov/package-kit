@@ -21,6 +21,7 @@ import {
   releaseGate,
   runReleaseGate,
   statusDescription,
+  validateRetryState,
 } from "../src/release-gate.mjs";
 import { kitRoot, tempRepository } from "./fixtures.mjs";
 
@@ -403,6 +404,42 @@ test("detectStalePackageKit flags stale loaded or installed package-kit against 
     targetPackageJson: { devDependencies: { "@maxvyshniakov/package-kit": "workspace:*" } },
     kitVersion: "1.3.0",
   }).status, "ok");
+
+  // Nested lock entries do not shadow the top-level package-kit entry (F5).
+  const nestedLock = detectStalePackageKit({
+    targetPackageJson: { devDependencies: { "@maxvyshniakov/package-kit": "^1.3.0" } },
+    targetBunLock: `{
+      "packages": {
+        "@maxvyshniakov/data-grid/@maxvyshniakov/package-kit": ["@maxvyshniakov/package-kit@1.9.0", ""],
+        "@maxvyshniakov/package-kit": ["@maxvyshniakov/package-kit@1.3.0", ""]
+      }
+    }`,
+    kitVersion: "1.3.0",
+  });
+  assert.equal(nestedLock.status, "ok");
+  assert.equal(nestedLock.targetVersion, "1.3.0");
+
+  // Caret range in package.json without bun.lock accepts newer compatible versions (F5).
+  assert.equal(detectStalePackageKit({
+    targetPackageJson: { devDependencies: { "@maxvyshniakov/package-kit": "^1.2.0" } },
+    kitVersion: "1.3.0",
+  }).status, "ok");
+
+  // Prerelease loaded kit is older than stable release target (F5).
+  assert.equal(detectStalePackageKit({
+    targetBunLock: '"@maxvyshniakov/package-kit": ["@maxvyshniakov/package-kit@1.4.0", ""]',
+    kitVersion: "1.4.0-canary.1",
+  }).status, "stale");
+
+  // When target commit differs from HEAD, hint mentions checking out or merging (F6).
+  const crossRefStale = detectStalePackageKit({
+    targetBunLock: '"@maxvyshniakov/package-kit": ["@maxvyshniakov/package-kit@1.4.0", ""]',
+    kitVersion: "1.3.0",
+    targetDiffersFromHead: true,
+    targetShort: "abcdef123456",
+  });
+  assert.equal(crossRefStale.status, "stale");
+  assert.match(crossRefStale.message, /check out or merge abcdef123456/);
 });
 
 test("release-gate refuses when loaded package-kit is older than target commit pin, and warns when newer", async () => {
@@ -423,9 +460,9 @@ test("release-gate refuses when loaded package-kit is older than target commit p
     assert.match(stale.output, /bun install/);
     assert.deepEqual(fixture.ran(), [], "refuses before running install or verify");
 
-    const newer = await fixture.gate(["--no-attest"], { kitVersion: "1.5.0" });
+    const newer = await fixture.gate(["--no-attest"], { kitVersion: "2.0.0" });
     assert.equal(newer.result, 0, newer.output);
-    assert.match(newer.output, /warning: loaded @maxvyshniakov\/package-kit 1\.5\.0 is newer than target commit's pinned 1\.4\.0/);
+    assert.match(newer.output, /warning: loaded @maxvyshniakov\/package-kit 2\.0\.0 is newer than target commit's pinned 1\.4\.0/);
     assert.equal(fixture.ran().length, 2);
   } finally {
     fixture.cleanup();
@@ -454,6 +491,40 @@ test("parseFailedSteps and classifyRetryOutcome classify flaky-under-load, regre
   const changed = classifyRetryOutcome({ previous, passed: false, failedLeg: "verify --browser", failedSteps: ["browser checks 2/3"] });
   assert.equal(changed.verdict, "changed-failure");
   assert.match(changed.summary, /browser checks 1\/3.*browser checks 2\/3/);
+
+  // Empty-vs-empty failedSteps on a verify leg is unknown-failure, not identical regression (F2).
+  const unknown = classifyRetryOutcome({
+    previous: { passed: false, failedLeg: "verify --browser", failedSteps: [] },
+    passed: false,
+    failedLeg: "verify --browser",
+    failedSteps: [],
+  });
+  assert.equal(unknown.verdict, "unknown-failure");
+
+  // Low-load failure passing on retry classifies as flaky rather than flaky-under-load (F9).
+  const lowLoadFlaky = classifyRetryOutcome({
+    previous: { passed: false, failedLeg: "verify --browser", failedSteps: ["s1"], hostLoad: { loadavg: [0.4, 0.3, 0.2], cpus: 8 } },
+    passed: true,
+  });
+  assert.equal(lowLoadFlaky.verdict, "flaky");
+
+  // Retry state validation rejects stale or mismatched environment (F4).
+  const baseState = {
+    version: 1,
+    passed: false,
+    failedLeg: "verify --browser",
+    updatedAt: "2026-12-08T12:00:00.000Z",
+    kitVersion: "1.3.0",
+    bunVersion: "1.4.4",
+    platform: "darwin",
+    arch: "arm64",
+  };
+  const now = Date.parse("2026-12-08T13:00:00.000Z");
+  assert.equal(validateRetryState(baseState, { kitVersion: "1.3.0", bunVersion: "1.4.4", platform: "darwin", arch: "arm64", now }).valid, true);
+  assert.equal(validateRetryState(baseState, { kitVersion: "1.4.0", bunVersion: "1.4.4", platform: "darwin", arch: "arm64", now }).valid, false);
+  assert.equal(validateRetryState(baseState, { kitVersion: "1.3.0", bunVersion: "1.4.5", platform: "darwin", arch: "arm64", now }).valid, false);
+  assert.equal(validateRetryState(baseState, { kitVersion: "1.3.0", bunVersion: "1.4.4", platform: "linux", arch: "arm64", now }).valid, false);
+  assert.equal(validateRetryState(baseState, { kitVersion: "1.3.0", bunVersion: "1.4.4", platform: "darwin", arch: "arm64", now: now + 25 * 3600 * 1000 }).valid, false);
 });
 
 test("release-gate records failed state and --rerun-failed skips passed legs and classifies retry outcomes", async () => {
@@ -536,7 +607,7 @@ esac
     assert.match(retryFail.output, /classification: regression \(verify --browser \[browser checks 1\/3\] failed identically on retry\)/);
     assert.equal(readGateState(recordDir, fixture.sha).classification.verdict, "regression");
 
-    // 3. --rerun-failed when browser now passes -> skips verify --release, classifies as flaky-under-load, attests & passes.
+    // 3. --rerun-failed when browser now passes after low-load failure -> skips verify --release, classifies as flaky, attests & passes.
     const retryPass = await fixture.gate(["--rerun-failed"], {
       env: { ...fixture.env, VERIFY_EXIT: "0", BROWSER_EXIT: "0" },
       softwareChromium,
@@ -547,12 +618,86 @@ esac
     assert.deepEqual(fixture.ran().filter(line => line.startsWith("run ")), [
       "run verify -- --browser --release",
     ], "verify --release was skipped on --rerun-failed");
-    assert.match(retryPass.output, /classification: flaky-under-load \(retry of verify --browser \[browser checks 1\/3\] passed\)/);
+    assert.match(retryPass.output, /classification: flaky \(retry of verify --browser \[browser checks 1\/3\] passed\)/);
     const passedState = readGateState(recordDir, fixture.sha);
     assert.equal(passedState.passed, true);
     assert.deepEqual(passedState.passedLegs, ["verify --release", "verify --browser"]);
-    assert.equal(passedState.classification.verdict, "flaky-under-load");
+    assert.equal(passedState.classification.verdict, "flaky");
     assert.equal(fixture.github.statuses[0].state, "success");
+
+    // Log file preserves earlier run output on retry (F4).
+    const logText = fs.readFileSync(path.join(recordDir, `${fixture.sha.slice(0, 12)}.log`), "utf8");
+    assert.match(logText, /--- retry \(/);
+
+    // 4. After a pass, `--rerun` fails under high load -> `--rerun-failed` must NOT short-circuit on `passed` record (F1),
+    //    and a subsequent pass classifies as flaky-under-load (F9).
+    const rerunFail = await fixture.gate(["--rerun"], {
+      env: { ...fixture.env, VERIFY_EXIT: "0", BROWSER_EXIT: "1" },
+      softwareChromium,
+      loadavg: () => [6.5, 4.2, 2.1],
+      cpus: () => 5,
+    });
+    assert.equal(rerunFail.result, 1, rerunFail.output);
+    assert.equal(fixture.github.statuses[0].state, "failure");
+    assert.deepEqual(fixture.ran().filter(line => line.startsWith("run ")), [
+      "run verify -- --release",
+      "run verify -- --browser --release",
+    ]);
+
+    const retryAfterPassed = await fixture.gate(["--rerun-failed"], {
+      env: { ...fixture.env, VERIFY_EXIT: "0", BROWSER_EXIT: "0" },
+      softwareChromium,
+      loadavg: () => [0.8, 0.7, 0.6],
+      cpus: () => 5,
+    });
+    assert.equal(retryAfterPassed.result, 0, "must actually re-run failed leg instead of re-attesting stale pass");
+    assert.deepEqual(fixture.ran().filter(line => line.startsWith("run ")), [
+      "run verify -- --browser --release",
+    ]);
+    assert.match(retryAfterPassed.output, /classification: flaky-under-load \(retry of verify --browser \[browser checks 1\/3\] passed\)/);
+
+    // 5. --rerun and --rerun-failed are mutually exclusive (F11).
+    await assert.rejects(
+      () => fixture.gate(["--rerun", "--rerun-failed", "--no-attest"]),
+      /choose either --rerun or --rerun-failed/,
+    );
+  } finally {
+    fixture.cleanup();
+  }
+});
+
+test("release-gate keeps the tail of long leg output so failed step summaries past 256 KiB are still parsed", async () => {
+  const fixture = gateFixture({
+    browser: true,
+    bunBody: (log, quote) => `#!/bin/sh
+case "$1" in
+  --version) echo 1.4.4 ;;
+  install) printf "install %s\\n" "$*" >> ${quote(log)} ;;
+  run)
+    shift
+    printf "run %s\\n" "$*" >> ${quote(log)}
+    case "$*" in
+      *--browser*)
+        ${JSON.stringify(process.execPath)} -e 'process.stdout.write("x".repeat(300 * 1024) + "\\nverify:\\n  FAIL browser checks 3/3 (4.0s)\\n")'
+        exit 1
+        ;;
+      *) exit 0 ;;
+    esac
+    ;;
+esac
+`,
+  });
+  try {
+    const softwareChromium = async () => ({
+      env: { PLAYWRIGHT_BROWSERS_PATH: "/mirror" },
+      summary: "software",
+      launches: () => 1,
+      cleanup: () => {},
+    });
+    const run = await fixture.gate(["--no-attest"], { softwareChromium });
+    assert.equal(run.result, 1);
+    const state = readGateState(path.join(fixture.root, ".git/package-kit-gate"), fixture.sha);
+    assert.deepEqual(state.failedSteps, ["browser checks 3/3"]);
   } finally {
     fixture.cleanup();
   }

@@ -162,12 +162,13 @@ export function sizeSteps(steps, { workers, workerMemory = WORKER_MEMORY_GIB }) 
 }
 
 async function runStepGroup(steps, start, {
-  now = Date.now, signal, memory = Infinity, slots = Infinity, maxConcurrent = Infinity, keepGoing = false,
+  now = Date.now, signal, memory = Infinity, slots = Infinity, maxConcurrent = Infinity, browserMaxConcurrent = Infinity, keepGoing = false,
   reused = new Set(), yieldRequested, yieldSlots, initialResults = [],
 } = {}) {
   const results = new Map(initialResults.map(row => [row.name, row]));
   const groupNames = new Set(steps.map(step => step.name));
   const running = new Map();
+  let runningBrowser = 0;
   let held = 0;
   let heldSlots = 0;
   let halted = false;
@@ -214,6 +215,7 @@ async function runStepGroup(steps, start, {
       for (const step of halted ? [] : steps) {
         if (running.size >= maxConcurrent) break;
         if (results.has(step.name) || running.has(step.name) || !ready(step)) continue;
+        if (step.browser && runningBrowser >= browserMaxConcurrent) continue;
         const needed = step.memory ?? 0;
         if (running.size && held + needed > memory) continue;
         const taken = Math.min(step.slots ?? 0, slots);
@@ -223,11 +225,13 @@ async function runStepGroup(steps, start, {
         }
         held += needed;
         heldSlots += taken;
+        if (step.browser) runningBrowser++;
         const started = now();
         const handle = start(step);
         running.set(step.name, handle);
         handle.done.then(passed => {
           running.delete(step.name);
+          if (step.browser) runningBrowser--;
           held -= needed;
           heldSlots -= taken;
           const status = passed ? "ok" : handle.stopped ? "stopped" : "fail";

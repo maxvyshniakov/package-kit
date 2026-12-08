@@ -63,6 +63,12 @@ export function verifyCommand(worktree, release = false) {
   return verifyFromScripts(worktree, readPackageScripts(worktree), release);
 }
 
+function acceptsReleaseFlag(script) {
+  return typeof script === "string"
+    && !/(?:&&|\|\||;)/.test(script)
+    && /\b(?:package-kit|repo-kit)\s+verify\b|\bscripts\/verify\.mjs\b/.test(script);
+}
+
 /**
  * The commands that verify a checked-out commit: `{ release, browser }` as
  * `[file, args]`, `browser` undefined when it declares no browser checks.
@@ -73,7 +79,7 @@ export async function verifyCommands(worktree) {
   const scripts = readPackageScripts(worktree);
   const configBrowser = fs.existsSync(path.join(worktree, CONFIG_FILE)) && Boolean((await loadConfig(worktree)).verify?.browser);
   const browser = scripts["verify:browser"]
-    ? ["bun", ["run", "verify:browser", "--", "--release"]]
+    ? ["bun", ["run", "verify:browser", ...(configBrowser || acceptsReleaseFlag(scripts["verify:browser"]) ? ["--", "--release"] : [])]]
     : configBrowser
       ? ["bun", ["run", "verify", "--", "--browser", "--release"]]
       : undefined;
