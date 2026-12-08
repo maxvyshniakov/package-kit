@@ -34,6 +34,7 @@ export function normalizeSteps(steps, { stepTimeout = 0 } = {}) {
       createMatcher(step.inputs, `verify step "${step.name}" inputs`);
     }
     if (step.always !== undefined && typeof step.always !== "boolean") throw new Error(`verify step "${step.name}": always must be a boolean`);
+    if (step.browser !== undefined && typeof step.browser !== "boolean") throw new Error(`verify step "${step.name}": browser must be a boolean`);
     if (step.cheap !== undefined && typeof step.cheap !== "boolean") throw new Error(`verify step "${step.name}": cheap must be a boolean`);
     if (step.smoke !== undefined && typeof step.smoke !== "boolean") throw new Error(`verify step "${step.name}": smoke must be a boolean`);
     if (step.scopeArgs !== undefined && typeof step.scopeArgs !== "function") throw new Error(`verify step "${step.name}": scopeArgs must be a function`);

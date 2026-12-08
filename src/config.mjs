@@ -78,7 +78,7 @@ export const PUBLISH_REGISTRIES = ["github", "npm"];
 export const PUBLISH_ACCESS = ["public", "restricted"];
 
 /** The keys of a verify step (verify.steps and verify.browser), checked by normalizeSteps. */
-export const STEP_KEYS = ["name", "command", "needs", "after", "always", "cheap", "smoke", "memory", "usesCores", "workers", "timeout", "slots", "inputs", "scopeArgs"];
+export const STEP_KEYS = ["name", "command", "needs", "after", "always", "browser", "cheap", "smoke", "memory", "usesCores", "workers", "timeout", "slots", "inputs", "scopeArgs"];
 
 /** Keys earlier releases read, with what to do now. */
 export const REMOVED_KEYS = {
