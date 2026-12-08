@@ -4,6 +4,8 @@ Versions and release rules: [README.md](README.md#versioning).
 
 ## Unreleased
 
+## 1.3.0 - 2026-12-08
+
 ### Changed
 
 - Clarify the scope boundary between `@maxvyshniakov/package-kit` (JS/TS package release, publish, changelog, packed-consumer, Storybook/shoot, file-budget, test-hygiene, and CI workflows) and Lanefather's built-in declarative verify runner and `lanefather hooks sync` (`fathers#303`, #38): non-package repositories no longer need `@maxvyshniakov/package-kit`.
