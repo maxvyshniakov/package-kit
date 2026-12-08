@@ -1,12 +1,12 @@
 // Shared machinery for verifying an exact commit in a clean temporary worktree,
-// used by both `pre-push` and `release-gate`. Policy (what to skip, attestation,
-// Chromium) stays in the callers.
+// used by `release-gate`. Policy (attestation, Chromium) stays in the caller.
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 
-import { CONFIG_FILE, loadConfig } from "./config.mjs";
+import { CONFIG_FILE } from "./config.mjs";
 import { cleanEnvironment, git } from "./git.mjs";
 
 export const STOP_SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"];
@@ -52,8 +52,17 @@ function readPackageScripts(worktree) {
   return fs.existsSync(manifest) ? JSON.parse(fs.readFileSync(manifest, "utf8")).scripts ?? {} : {};
 }
 
+const LANEFATHER_STEPS_RE = /^\s*\[\[checks\.steps\]\]\s*(?:#.*)?$/m;
+const LANEFATHER_BROWSER_SUITE_RE = /^\s*suite\s*=\s*["']browser["']\s*(?:#.*)?$/m;
+
+function readLanefatherToml(worktree) {
+  const file = path.join(worktree, ".lanefather.toml");
+  return fs.existsSync(file) ? fs.readFileSync(file, "utf8") : "";
+}
+
 function verifyFromScripts(worktree, scripts, release) {
   if (scripts.verify) return ["bun", ["run", "verify", ...(release ? ["--", "--release"] : [])]];
+  if (LANEFATHER_STEPS_RE.test(readLanefatherToml(worktree))) return ["lanefather", ["verify", ...(release ? ["--release"] : [])]];
   if (fs.existsSync(path.join(worktree, "scripts/verify.mjs"))) return ["node", ["scripts/verify.mjs", ...(release ? ["--release"] : [])]];
   return undefined;
 }
@@ -66,23 +75,42 @@ export function verifyCommand(worktree, release = false) {
 function acceptsReleaseFlag(script) {
   return typeof script === "string"
     && !/(?:&&|\|\||;)/.test(script)
-    && /\b(?:package-kit|repo-kit)\s+verify\b|\bscripts\/verify\.mjs\b/.test(script);
+    && /\b(?:package-kit|repo-kit|lanefather)\s+verify\b|\bscripts\/verify\.mjs\b/.test(script);
+}
+
+async function readRawCommitConfig(worktree) {
+  const file = path.join(worktree, CONFIG_FILE);
+  if (!fs.existsSync(file)) return null;
+  try {
+    return (await import(pathToFileURL(file).href)).default ?? {};
+  } catch {
+    return null;
+  }
 }
 
 /**
  * The commands that verify a checked-out commit: `{ release, browser }` as
  * `[file, args]`, `browser` undefined when it declares no browser checks.
- * A commit from before the repository took its gate from package-kit has no
- * package-kit.config.mjs; its own verify and verify:browser scripts run.
+ * Supports modern `.lanefather.toml` / `package.json` scripts, `release.browser`
+ * in `package-kit.config.mjs`, and historical 1.x commits with `verify.browser`.
  */
-export async function verifyCommands(worktree) {
+export async function verifyCommands(worktree, { releaseBrowser } = {}) {
   const scripts = readPackageScripts(worktree);
-  const configBrowser = fs.existsSync(path.join(worktree, CONFIG_FILE)) && Boolean((await loadConfig(worktree)).verify?.browser);
-  const browser = scripts["verify:browser"]
-    ? ["bun", ["run", "verify:browser", ...(configBrowser || acceptsReleaseFlag(scripts["verify:browser"]) ? ["--", "--release"] : [])]]
-    : configBrowser
-      ? ["bun", ["run", "verify", "--", "--browser", "--release"]]
-      : undefined;
+  const lanefather = readLanefatherToml(worktree);
+  const commitConfig = await readRawCommitConfig(worktree);
+  const configuredBrowser = commitConfig?.release?.browser ?? releaseBrowser;
+  const legacyConfigBrowser = Boolean(commitConfig?.verify?.browser);
+  let browser;
+  if (Array.isArray(configuredBrowser) && configuredBrowser.length >= 1) {
+    browser = [configuredBrowser[0], configuredBrowser.slice(1)];
+  } else if (scripts["verify:browser"]) {
+    const appendRelease = legacyConfigBrowser || configuredBrowser === true || acceptsReleaseFlag(scripts["verify:browser"]);
+    browser = ["bun", ["run", "verify:browser", ...(appendRelease ? ["--", "--release"] : [])]];
+  } else if (LANEFATHER_STEPS_RE.test(lanefather) && LANEFATHER_BROWSER_SUITE_RE.test(lanefather)) {
+    browser = ["lanefather", ["verify", "--suites", "browser", "--release"]];
+  } else if (legacyConfigBrowser || configuredBrowser === true) {
+    browser = ["bun", ["run", "verify", "--", "--browser", "--release"]];
+  }
   return { release: verifyFromScripts(worktree, scripts, true), browser };
 }
 

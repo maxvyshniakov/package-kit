@@ -2,17 +2,15 @@
 // where the repository root is and which package it publishes.
 //
 //   export default {
-//     verify: { steps: ({ release }) => [...], browser: () => [...], slots: 1, browserSlots: 2, workerMemory: 0.9, stepTimeout: 15 },
-//     prePush: { slots: 3 },
 //     publish: { checks: "check.yml", notify: [{ repository, workflow, ref }], registry: "github", access: "public" },
 //     changelog: { quickStart: "docs/GETTING_STARTED.md", peerScope: "@maxvyshniakov/", paths: ["packages/sid-kit/src/**"] },
 //     hooks: { managed: ["commit-msg"] },
-//     release: { gate: "local", afterCut({ root, packages }) {} },
+//     release: { gate: "local", slots: 1, browser: false, afterCut({ root, packages }) {} },
 //     packedConsumer: { ... },
 //     shoot: { url: "http://127.0.0.1:6010", storybookDir: "apps/storybook", slots: 1 },
 //   };
 //
-// loadConfig rejects a key it does not know (CONFIG_KEYS, STEP_KEYS), so a typo
+// loadConfig rejects a key it does not know (CONFIG_KEYS), so a typo
 // or a key from another package-kit version fails instead of being ignored.
 import fs from "node:fs";
 import nodeModule from "node:module";
@@ -54,11 +52,9 @@ function assertNotLegacy(dir) {
 // Every key package-kit reads, by section. test/config.test.mjs checks that src/
 // reads no other and that each is read somewhere.
 export const CONFIG_KEYS = {
-  verify: ["steps", "browser", "slots", "browserSlots", "workerMemory", "stepTimeout", "inert", "runner", "canary", "smoke"],
-  prePush: ["slots", "releaseBranches"],
   publish: ["checks", "notify", "registry", "access"],
   changelog: ["quickStart", "peerScope", "paths"],
-  release: ["gate", "afterCut"],
+  release: ["gate", "slots", "browser", "afterCut"],
   hooks: ["managed"],
   packedConsumer: ["versionSources", "dependencies", "devDependencies", "types", "probes"],
   shoot: ["url", "storybookDir", "slots"],
@@ -77,15 +73,14 @@ export const PUBLISH_REGISTRIES = ["github", "npm"];
 /** publish.access: npm's --access for the npmjs.org publication. */
 export const PUBLISH_ACCESS = ["public", "restricted"];
 
-/** The keys of a verify step (verify.steps and verify.browser), checked by normalizeSteps. */
-export const STEP_KEYS = ["name", "command", "needs", "after", "always", "browser", "cheap", "smoke", "memory", "usesCores", "workers", "timeout", "slots", "inputs", "scopeArgs"];
-
 /** Keys earlier releases read, with what to do now. */
 export const REMOVED_KEYS = {
   adopt: "package-kit adopt was removed in 0.10.0; delete the adopt section",
   rust: "package-kit rust was removed in 0.10.0; delete the rust section",
   "changelog.versionSource": "pyproject.toml version sources were removed in 0.10.0; package-kit releases package.json packages only, so delete changelog.versionSource",
   fileBudget: "package-kit file-budget was removed; delete the fileBudget section and use a project script or repository linter",
+  verify: "package-kit verify was removed in 2.0.0; declare [[checks.steps]] in .lanefather.toml and run lanefather verify",
+  prePush: "package-kit pre-push was removed in 2.0.0; run lanefather hooks sync so Lanefather manages .githooks/pre-push",
 };
 
 function editDistance(a, b) {
@@ -146,7 +141,7 @@ export function configIssues(raw) {
     const known = CONFIG_KEYS[section];
     for (const key of Object.keys(value)) {
       if (!known.includes(key)) {
-        issues.push(unknownKeyMessage(`${section}.${key}`, known, section === "verify" ? { also: { "each verify step": STEP_KEYS } } : {}));
+        issues.push(unknownKeyMessage(`${section}.${key}`, known));
       }
     }
   }
@@ -231,14 +226,12 @@ export async function loadConfig(root = findRoot()) {
 export function withDefaults(config) {
   return {
     ...config,
-    verify: { slots: 1, browserSlots: 2, workerMemory: 0.9, stepTimeout: 15, ...config.verify },
-    prePush: { slots: 1, ...config.prePush },
     // registry: "github" (GitHub Packages, the default), "npm" (npmjs.org) or both, in publish order.
     // access: npm's --access on npmjs.org; "public" unless set.
     publish: { checks: "check.yml", notify: [], registry: "github", access: "public", ...config.publish },
     changelog: { quickStart: "docs/GETTING_STARTED.md", peerScope: "@maxvyshniakov/", ...config.changelog },
     // gate: "local" (package-kit release-gate's attestation) or "ci" (the checks workflow); README.md#release-gate.
-    release: { gate: "local", ...config.release },
+    release: { gate: "local", slots: 1, ...config.release },
     // managed: the managed hooks `hooks sync` writes and `hooks check` expects; default every one that applies.
     hooks: { ...config.hooks },
     packedConsumer: { ...config.packedConsumer },

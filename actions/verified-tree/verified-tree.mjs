@@ -41,7 +41,7 @@
 import fs from "node:fs";
 import { pathToFileURL } from "node:url";
 
-import { API_BASE as API, authHeaders } from "./github.mjs";
+import { API_BASE as API, authHeaders } from "../../src/github.mjs";
 const PLATFORM = /^[a-z0-9]+-[a-z0-9_]+$/;
 
 /** This host's platform, `<os>-<arch>` in Node's names: darwin-arm64, linux-x64. */

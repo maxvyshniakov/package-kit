@@ -37,13 +37,30 @@ test("removed non-package commands friction, file-budget, check file-budget, and
   }
 });
 
+test("removed duplicate verify, hooks, and workflow helper commands exit 1 with guidance", () => {
+  const cases = [
+    [["verify"], "verify", /lanefather verify/],
+    [["pre-push"], "pre-push", /lanefather hooks sync/],
+    [["heavy", "1", "true"], "heavy", /slotfather run/],
+    [["checks"], "checks", /actions\/browser-checks/],
+    [["verified-tree"], "verified-tree", /verified-tree\.yml/],
+  ];
+  for (const [args, key, pattern] of cases) {
+    const result = cli(args);
+    assert.equal(result.status, 1, args.join(" "));
+    assert.equal(result.stdout, "", args.join(" "));
+    assert.equal(result.stderr, `${REMOVED_COMMANDS[key]}\n`, args.join(" "));
+    assert.match(result.stderr, pattern, args.join(" "));
+  }
+});
+
 test("help lists no removed command", () => {
   const result = cli(["help"]);
   assert.equal(result.status, 0);
   for (const command of Object.keys(REMOVED_COMMANDS)) {
-    assert.doesNotMatch(result.stdout, new RegExp(`^ {2}${command}\\b|${command} `, "m"), command);
+    assert.doesNotMatch(result.stdout, new RegExp(`^ {2}${command}\\b`, "m"), command);
   }
-  assert.match(result.stdout, /^ {2}heavy <slots\|all> <command\.\.\.>/m);
+  assert.match(result.stdout, /^ {2}shoot </m);
   assert.match(result.stdout, /^ {2}publish \[--resume\]$/m);
   assert.match(result.stdout, /^ {2}publish --prerelease <preid> --dist-tag <tag> \[--ref <ref>\] \[--dry-run\]$/m);
 });
@@ -72,18 +89,13 @@ test("publish --prerelease validates its options and routes valid flags to runPr
   }
 });
 
-test("heavy still runs its command", () => {
-  const result = cli(["heavy", "1", "--", process.execPath, "-e", "process.stdout.write('ran')"], { env: { SLOTFATHER_LEASE: "outer" } });
-  assert.equal(result.status, 0, result.stderr);
-  assert.equal(result.stdout, "ran");
-});
-
-test("a config with an unknown key fails the command with the key's path", () => {
-  const repository = tempRepository(rootPackageFiles({ "package-kit.config.mjs": "export default { verify: { cheapp: true }, rust: {} };\n" }));
+test("a config with an unknown or removed key fails the command with the key's path", () => {
+  const repository = tempRepository(rootPackageFiles({ "package-kit.config.mjs": "export default { publish: { checkss: 'x' }, verify: {}, rust: {} };\n" }));
   try {
     const result = cli(["check-changelogs"], { cwd: repository.root });
     assert.equal(result.status, 1);
-    assert.match(result.stderr, /^package-kit: package-kit\.config\.mjs:\n {2}unknown key verify\.cheapp; did you mean cheap\? It is a key of each verify step/);
+    assert.match(result.stderr, /^package-kit: package-kit\.config\.mjs:\n {2}unknown key publish\.checkss; did you mean publish\.checks\?/);
+    assert.match(result.stderr, /\n {2}verify: package-kit verify was removed in 2\.0\.0/);
     assert.match(result.stderr, /\n {2}rust: package-kit rust was removed in 0\.10\.0/);
   } finally {
     repository.cleanup();

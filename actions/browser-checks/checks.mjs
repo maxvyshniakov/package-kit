@@ -1,12 +1,13 @@
-// `package-kit checks`: browser.yml's checks, one after another in one job, after
-// the one build they all read. PACKAGE_KIT_CHECKS holds the workflow's `checks`
-// input, a JSON list of { name, run }; each `run` is a shell command. Every
-// check runs, after a failed one too, so one run reports each check; the
-// command fails when any did and names them. With PACKAGE_KIT_CHECKS_JUNIT set
-// it also writes each check's result and time there as JUnit XML.
+// browser.yml's checks, one after another in one job, after the one build they
+// all read. PACKAGE_KIT_CHECKS holds the workflow's `checks` input, a JSON list
+// of { name, run }; each `run` is a shell command. Every check runs, after a
+// failed one too, so one run reports each check; the command fails when any did
+// and names them. With PACKAGE_KIT_CHECKS_JUNIT set it also writes each check's
+// result and time there as JUnit XML.
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 
 /** The checks list, or an error that names what is wrong with it. */
 export function parseChecks(text) {
@@ -60,4 +61,13 @@ export function junitReport(results, suite = "package-kit checks") {
 function writeJunit(file, results) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.writeFileSync(file, junitReport(results));
+}
+
+if (process.argv[1] && fs.realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  try {
+    process.exitCode = runChecks(parseChecks(process.env.PACKAGE_KIT_CHECKS));
+  } catch (error) {
+    console.error(`browser-checks: ${error.message}`);
+    process.exitCode = 1;
+  }
 }

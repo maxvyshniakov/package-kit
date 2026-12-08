@@ -90,16 +90,15 @@ jobs:
       - if: inputs.playwright && inputs.verified-url == ''
         run: bunx playwright install --no-shell chromium
       # The build and the checks run under one lease, so the build queues with
-      # the runner's other jobs too; a check that leases again (package-kit heavy)
-      # runs inside it.
+      # the runner's other jobs too; nested slotfather calls reuse the outer lease.
       - if: inputs.verified-url == ''
-        run: node_modules/.bin/package-kit heavy "$SLOTS" sh -c 'eval "$BUILD" && node_modules/.bin/package-kit checks'
-        env:
-          SLOTS: ${{ inputs.slots }}
-          BUILD: ${{ inputs.build }}
-          PACKAGE_KIT_CHECKS: ${{ inputs.checks }}
-          # Per-check timings as JUnit, uploaded with the caller's reports.
-          PACKAGE_KIT_CHECKS_JUNIT: ${{ inputs.junit != '' && 'package-kit-junit/checks.xml' || '' }}
+        uses: maxvyshniakov/package-kit/actions/browser-checks@v1.3.0
+        with:
+          checks: ${{ inputs.checks }}
+          build: ${{ inputs.build }}
+          slots: ${{ inputs.slots }}
+          slot-wait: ${{ inputs.slot-wait }}
+          junit: ${{ inputs.junit != '' && 'package-kit-junit/checks.xml' || '' }}
       - name: Upload JUnit reports
         if: ${{ always() && inputs.junit != '' && inputs.verified-url == '' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9

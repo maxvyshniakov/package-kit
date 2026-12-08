@@ -9,14 +9,12 @@
   "bugs": "https://github.com/maxvyshniakov/package-kit/issues",
   "packageManager": "bun@1.4.4",
   "bin": {
-    "package-kit": "src/cli.mjs",
-    "package-kit-lane": "src/lanefather.mjs"
+    "package-kit": "src/cli.mjs"
   },
   "exports": {
     ".": "./src/index.mjs",
     "./changelog": "./src/changelog.mjs",
     "./packed-consumer": "./src/packed-consumer.mjs",
-    "./plan": "./src/plan.mjs",
     "./publish": "./src/publish.mjs",
     "./release": "./src/release.mjs",
     "./safari": "./src/safari.mjs",
@@ -28,7 +26,6 @@
   "files": [
     "bin",
     "src",
-    "hooks",
     "README.md",
     "docs/reference.md",
     "CHANGELOG.md",
@@ -48,12 +45,11 @@
   },
   "scripts": {
     "prepare": "node src/cli.mjs hooks install",
-    "verify": "node src/cli.mjs verify",
+    "verify": "node scripts/verify.mjs",
     "test": "node --test 'test/*.test.mjs'",
     "check": "node src/cli.mjs check",
     "check:changelogs": "node src/cli.mjs check-changelogs",
     "check:consumer": "node src/cli.mjs packed-consumer",
-    "check:upstream": "node scripts/check-upstream.mjs",
     "check:hygiene": "node src/cli.mjs test-hygiene",
     "release": "node src/cli.mjs release",
     "release:publish": "node src/cli.mjs publish",

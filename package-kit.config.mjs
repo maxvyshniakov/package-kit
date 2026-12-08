@@ -8,23 +8,10 @@ import path from "node:path";
 const VERSIONED_FILES = [".github/workflows", "README.md", "docs/reference.md", "docs/templates"];
 
 export default {
-  prePush: { releaseBranches: [] },
   // npmjs.org, from .github/workflows/release-npm.yml (trusted publishing, provenance).
   publish: { registry: "npm", access: "public" },
   // The rules' own test holds their examples of perfBudget calls and timing assertions.
   testHygiene: { exclude: ["**/node_modules/**", "test/test-hygiene.test.mjs"] },
-  verify: {
-    // Its steps take seconds; a hung one fails well inside check.yml's 15 minutes.
-    stepTimeout: 5,
-    steps: ({ release }) => [
-      { name: "changelogs", command: ["run", "check:changelogs", ...(release ? ["--", "--release"] : [])] },
-      { name: "kit check", command: ["run", "check"] },
-      { name: "upstream hook", command: ["run", "check:upstream"] },
-      { name: "test hygiene", command: ["run", "check:hygiene"] },
-      { name: "tests", command: ["run", "test"] },
-      { name: "packed consumer", command: ["run", "check:consumer"] },
-    ],
-  },
   packedConsumer: {
     // Plain JavaScript; there are no declarations to type-check.
     types: false,
@@ -34,9 +21,6 @@ export default {
         const result = run("node_modules/.bin/package-kit", ["help"], { cwd: consumerDir });
         if (result.status === 0 && result.stdout.includes("Usage: package-kit <command>")) ok("node_modules/.bin/package-kit runs");
         else fail(`node_modules/.bin/package-kit help exited ${result.status}:\n${result.stdout}${result.stderr}`);
-        const lane = run("node_modules/.bin/package-kit-lane", ["--help"], { cwd: consumerDir });
-        if (lane.status === 0 && lane.stdout.includes("Usage: package-kit-lane")) ok("node_modules/.bin/package-kit-lane runs");
-        else fail(`node_modules/.bin/package-kit-lane --help exited ${lane.status}:\n${lane.stdout}${lane.stderr}`);
       },
     ],
   },

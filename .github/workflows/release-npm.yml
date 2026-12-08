@@ -43,10 +43,7 @@ jobs:
         with:
           fetch-depth: 0
       - uses: ./actions/setup-bun
-      # package-kit is not in its own node_modules: lease the publication with the sources.
       - uses: ./actions/npm-publish
-        with:
-          kit: src/cli.mjs
   notify:
     needs: [publish]
     if: ${{ github.ref == 'refs/heads/main' && vars.PACKAGE_KIT_CONSUMERS != '' }}

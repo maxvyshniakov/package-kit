@@ -1,21 +1,22 @@
 # Package-Kit
 
-A shared verification and release workflow for Bun-based JavaScript and TypeScript libraries.
+Shared release, publishing, changelog, packed-consumer, Storybook/shoot, test-hygiene and reusable CI workflow tooling
+for Bun-based JavaScript and TypeScript libraries.
 
-When several repositories copy the same test scripts, Git hooks and release commands, they gradually disagree.
-One checks the working tree, another checks the pushed commit; one publishes the right archive, another forgets
-a version or a tag. Package-Kit puts that machinery in one versioned package. Each repository declares its own
-commands and pins the version that verifies them.
+When several library repositories copy the same changelog guards, archive checks, release scripts and GitHub Actions
+workflows, they gradually disagree. Package-Kit puts the JS/TS package machinery in one versioned, dependency-free
+package, while generic verification (`[[checks.steps]]`, `lanefather verify`) and managed Git hooks
+(`lanefather hooks sync`) live in [Lanefather](https://github.com/maxvyshniakov/fathers/tree/main/lanefather).
 
 ## What it solves
 
 | Pain | Package-Kit's part |
 | --- | --- |
-| Verification scripts drift between repositories | One runner executes each project's configured steps, dependencies, timeouts and memory budget. |
-| Local checks pass but the pushed revision differs | The pre-push gate checks exact outgoing commits in clean worktrees with frozen dependencies. |
 | Releases need a fragile sequence of manual commands | Version/changelog checks, release gates, archive validation, publishing and tags have explicit commands; partial publishing can resume. |
-| Builds and browser checks compete for the same machine | Optional Slotfather leases coordinate heavy work; the runner schedules steps within its resource budget. |
-| Parallel tasks lack a common verification result | The Lanefather adapter exposes the configured checks and their actual results without copying the project workflow engine. |
+| Package tarballs break consumers in plain Node or strict TS | `packed-consumer` packs one archive, installs it in a temp consumer, imports every entrypoint and runs type/probe checks. |
+| Shipped changes miss changelog entries | `commit-msg` and `check-changelog-entries` enforce `## Unreleased` entries or `Changelog: none` for configured paths. |
+| Flaky sleeps and timing asserts creep into test suites | `test-hygiene` enforces shrink-only rules over tracked tests and browser checks. |
+| GitHub Actions workflows drift across libraries | Reusable `verify.yml`, `browser.yml`, `verified-tree.yml`, `deploy-storybook.yml`, `release.yml` and `update-package-kit.yml` stay pinned to the kit tag. |
 
 It is useful for a library or a family of libraries sharing Bun, Git and GitHub-based publishing. Tests and builds
 remain your commands. Browser/Storybook checks, package-consumer probes and release notifications are optional.
@@ -86,8 +87,8 @@ bun add --dev --exact @maxvyshniakov/package-kit
 
 Until 0.10.0 it was `@maxvyshniakov/repo-kit` on GitHub Packages. Moving from it: depend on
 `@maxvyshniakov/package-kit`, rename `repo-kit.config.mjs` to `package-kit.config.mjs` (and its imports), call
-`package-kit` and `package-kit-lane` instead of `repo-kit` and `repo-kit-lane`, rename `REPO_KIT_*` variables to
-`PACKAGE_KIT_*` (Lanefather: `slot_env = "PACKAGE_KIT_SLOT"`), point workflows at `maxvyshniakov/package-kit/...`,
+`package-kit` instead of `repo-kit`, rename `REPO_KIT_*` variables to
+`PACKAGE_KIT_*`, point workflows at `maxvyshniakov/package-kit/...`,
 then run `package-kit hooks sync`. [CHANGELOG.md](CHANGELOG.md) lists every rename.
 
 An exact pin and lockfile keep older commits verifiable with the kit they used.
@@ -100,15 +101,20 @@ bun install
 bun run package-kit help
 ```
 
-## A minimal verification setup
+## A minimal setup
 
 Add scripts to your project's `package.json`:
 
 ```json
 {
   "scripts": {
-    "test": "node --test",
-    "verify": "package-kit verify"
+    "prepare": "package-kit hooks install",
+    "verify": "lanefather verify",
+    "check:kit": "package-kit check",
+    "check:changelogs": "package-kit check-changelogs",
+    "check:consumer": "package-kit packed-consumer",
+    "release": "package-kit release",
+    "release:publish": "package-kit publish"
   }
 }
 ```
@@ -117,40 +123,30 @@ Create `package-kit.config.mjs`:
 
 ```js
 export default {
-  verify: {
-    steps: [
-      { name: "tests", command: ["run", "test"], memory: 0.5 }
-    ]
-  }
+  publish: { registry: "npm", access: "public" },
+  changelog: { paths: ["src/**", "!src/**/*.test.ts"] },
+  release: { gate: "local", slots: 2 },
 };
 ```
 
-Run `bun run verify`. Replace the example step with your actual test/build commands; add `needs` to order steps
-that consume another step's output, and `inputs` globs to run only the steps a change touches via
-`package-kit verify --changed [--base REF] [--plan]` (and scoped Lanefather lane checks). Independent steps can run
-together when their declared memory fits. Output streams with step names, and a failed or timed-out command fails
-the run.
-
-Package-Kit rejects a key it does not know, in the config or in a step, with its path and the nearest known key
-(`unknown key verify.stepTimout; did you mean verify.stepTimeout?`), so a typo fails instead of doing nothing.
+Declare verification steps in `.lanefather.toml` (`[[checks.steps]]`) and run `lanefather hooks sync` for `pre-push`
+and `reference-transaction`. Package-Kit rejects any unknown or removed key in `package-kit.config.mjs` with its path
+and nearest known key (`unknown key release.slot; did you mean release.slots?`).
 
 [Configuration and workspace examples](docs/reference.md#package-kitconfigmjs) ·
-[Change-aware selection and planning](docs/reference.md#change-aware-selection-and-planning) ·
-[Memory and worker budgets](docs/reference.md#step-memory)
+[Oracle and property tests](docs/reference.md#oracle-and-property-tests)
 
-## Git hooks and branch policy
+## Git hooks
 
-To adopt the managed hooks:
+To adopt the package-specific `commit-msg` changelog guard (when `changelog.paths` is set):
 
 ```sh
 bun run package-kit hooks sync
 bun run package-kit hooks install
 ```
 
-Commit the generated files. The pre-push hook verifies outgoing commits rather than uncommitted local files.
-The managed `reference-transaction` hook also protects agent updates to `dev` and `main`: those updates use
-Lanefather's landing lock and `lanefather promote`. This is an opinionated branch policy; run verification directly
-or in CI if you only want the check runner. Package-Kit's own repository uses a separate main-only publishing policy.
+`package-kit hooks sync` manages only `.githooks/commit-msg` and leaves repository and Lanefather hooks (`pre-push`,
+`reference-transaction`) untouched. Run `lanefather hooks sync` for `pre-push` and `reference-transaction`.
 
 ## Changelog entries
 
@@ -178,36 +174,20 @@ The check reads only Git: the same commits give the same answer everywhere.
 
 ## Working with Lanefather
 
-For repositories using Lanefather's built-in declarative runner (`[[checks.steps]]` in `.lanefather.toml`), Lanefather
-owns verification (`lanefather verify`) and the `pre-push` / `reference-transaction` hooks (`lanefather hooks sync`).
-When `.lanefather.toml` declares `[[checks.steps]]`, `package-kit hooks sync` and `package-kit check` automatically
-defer `pre-push` and `lane-check` to Lanefather while continuing to manage `commit-msg` (when `changelog.paths` is
-configured) and `reference-transaction`. Non-package repositories do not need `@maxvyshniakov/package-kit` at all.
+[Lanefather](https://github.com/maxvyshniakov/fathers/tree/main/lanefather) owns generic declarative verification
+(`[[checks.steps]]` in `.lanefather.toml`, `lanefather verify`), lane lifecycle, path claims, receipts, promotion, and
+the `pre-push` / `reference-transaction` hooks (`lanefather hooks sync`). Package-Kit owns only JS/TS package concerns
+(`release`, `publish`, `release-gate`, `ci-gate`, `notify`, `packed-consumer`, `check-changelogs`,
+`check-changelog-entries`, `commit-msg`, `test-hygiene`, `shoot`, and reusable CI workflows).
 
-For legacy JS/TS library consumers whose verification stays in `package-kit.config.mjs`, supply `.lanefather.toml` with
-its project identity, state location and:
-
-```toml
-[checks]
-verify = ".githooks/lane-check"
-slot_env = "PACKAGE_KIT_SLOT"
-```
-
-With a release containing `package-kit-lane`, run `package-kit hooks sync` and commit the managed entry. It prepares each
-checkout's frozen dependencies, then runs that checkout's locked adapter. The first adapter version conservatively
-selects all configured normal and optional browser checks; no consumer-specific paths are built in.
-Lanefather records the receipt and handles integration, review and cleanup. A previously published task that never
-went through lane landing still needs separate publication reconciliation.
-
-[Adapter protocol, preparation and result semantics](docs/reference.md#lane-verification-adapter)
+[Working with Lanefather](docs/reference.md#working-with-lanefather)
 
 ## Commands
 
 | Task | Command |
 | --- | --- |
-| Run normal checks | `package-kit verify` |
-| Run configured browser checks | `package-kit verify --browser` |
 | Check configuration, hooks and workflow pins | `package-kit check` |
+| Sync/install the `commit-msg` changelog guard | `package-kit hooks sync` / `hooks install` |
 | Validate the packed package in a consumer | `package-kit packed-consumer` |
 | Check changelog entries of a commit range | `package-kit check-changelog-entries <base>..<head>` |
 | Cut versions and changelogs | `package-kit release` |

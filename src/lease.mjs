@@ -1,11 +1,6 @@
-// Machine-wide slot leases and capacity via slotfather. With slotfather on PATH
-// a command runs under `slotfather run -n <slots>`; without it, as on CI
-// runners, it runs directly. A command already under a lease (SLOTFATHER_LEASE
-// set by an outer slotfather run) runs without a second one, so nested commands
-// lease once. PACKAGE_KIT_SLOT_WAIT=<seconds> (or the older SID_KIT_SLOT_WAIT)
-// gives up waiting for the lease after that long: slotfather exits 75, so a CI
-// job fails with that reason instead of being cancelled at its time limit while
-// queued.
+// Minimal slotfather lease helper used internally by `shoot` and `release-gate`.
+// With slotfather on PATH a command runs under `slotfather run -n <slots>`;
+// without it, or when already holding a lease (SLOTFATHER_LEASE), it runs directly.
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
@@ -13,49 +8,6 @@ import path from "node:path";
 
 export function hasSlotfather(env = process.env) {
   return spawnSync("sh", ["-c", "command -v slotfather"], { env, stdio: "ignore" }).status === 0;
-}
-
-/** Whether `env` already holds an outer slotfather lease. */
-export function hasLease(env = process.env) {
-  return Boolean(env.SLOTFATHER_LEASE);
-}
-
-/** Number of slots held by the active slotfather lease in `env`, or 0 without one. */
-export function leasedSlots(env = process.env) {
-  const count = Number.parseInt(env.SLOTFATHER_COUNT ?? "", 10);
-  return env.SLOTFATHER_LEASE && count > 0 ? count : 0;
-}
-
-/**
- * The slots of the run's lease, which steps that take slots share. Without a
- * lease (a CI runner without slotfather) one: such steps run one at a time.
- */
-export function runSlots(env = process.env) {
-  return leasedSlots(env) || 1;
-}
-
-let capacityCache;
-/** slotfather's capacity (`slotfather advise`: total slots, gib_per_slot), or {} without slotfather. */
-export function capacity() {
-  if (!capacityCache) {
-    try {
-      capacityCache = JSON.parse(execFileSync("slotfather", ["advise"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }));
-    } catch {
-      capacityCache = {};
-    }
-  }
-  return capacityCache;
-}
-
-export const readCapacity = capacity;
-
-/**
- * The slots `verify` leases: PACKAGE_KIT_VERIFY_SLOTS when set (CI's reusable
- * workflows set it, `all` by default, so a job holds the whole runner),
- * otherwise the repository's configured count.
- */
-export function verifyLeaseSlots(configured, env = process.env) {
-  return env.PACKAGE_KIT_VERIFY_SLOTS || configured;
 }
 
 // slotfather's exit status when --wait ran out before a lease was granted.
@@ -93,8 +45,7 @@ export function commandPurpose(command, env = process.env) {
 
 /**
  * The lease's label: who and what, never a bare directory name. A label from
- * PACKAGE_KIT_SLOT_LABEL (a lane's, say) gets the purpose appended unless it has
- * one already (a space).
+ * PACKAGE_KIT_SLOT_LABEL gets the purpose appended unless it has one already.
  */
 export function slotLabel(purpose, { env = process.env, cwd = process.cwd() } = {}) {
   const given = env.PACKAGE_KIT_SLOT_LABEL;
@@ -128,21 +79,11 @@ export function leasedCommand(slots, command, { env = process.env, cwd = process
     ...context, ...(wait ? ["--wait", String(wait)] : []), "--", ...command];
 }
 
-/**
- * Runs `command` (argv) under a lease; resolves to its exit code. `input`, when
- * given, is written to its stdin. SIGTERM and SIGHUP are forwarded. SIGINT is
- * not: Ctrl-C reaches the child from the terminal's process group already, and
- * forwarding it too would deliver it twice. The listeners keep this process
- * alive until the child has handled the signal, and are in place before the
- * child starts: the child writes to the same stdout, so whoever reads it can
- * signal this process before spawn's caller runs another line.
- */
+/** Runs `command` (argv) under a lease; resolves to its exit code. */
 export function runLeased(slots, command, { env = process.env, cwd = process.cwd(), input, purpose, spawn: start = spawn } = {}) {
   const argv = leasedCommand(slots, command, { env, cwd, purpose });
   const [file, ...args] = argv;
   const leased = argv !== command;
-  // A signal is caught from here on and handled on the event loop, by when
-  // `child` is set.
   let child;
   const forward = signal => child.kill(signal);
   const ignore = () => {};
@@ -181,85 +122,4 @@ export async function leaseSelf(slots, { env = process.env, input, purpose = pro
   if (env.SLOTFATHER_LEASE || !hasSlotfather(env)) return false;
   process.exitCode = await runLeased(slots, [process.execPath, ...process.argv.slice(1)], { env, input, purpose });
   return true;
-}
-
-/** Whether `env` is running under a yieldable slotfather lease. */
-export function yieldEnabled(env = process.env) {
-  return Boolean(env.SLOTFATHER_YIELD);
-}
-
-/**
- * Whether a waiter asked this process's yieldable lease to give its slots back
- * (slotfather's client protocol: SLOTFATHER_YIELD names a request file).
- */
-export function yieldRequested(env = process.env) {
-  return Boolean(env.SLOTFATHER_YIELD) && fs.existsSync(env.SLOTFATHER_YIELD);
-}
-
-/**
- * Environment copy without SLOTFATHER_YIELD: only the runner that took the
- * lease yields between steps, never the child commands it spawns.
- */
-export function withoutYield(env = process.env) {
-  if (!("SLOTFATHER_YIELD" in env)) return env;
-  const copy = { ...env };
-  delete copy.SLOTFATHER_YIELD;
-  return copy;
-}
-
-/**
- * Runs `slotfather yield` between steps so a higher-priority waiter can run,
- * resolving once the lease holds its slots again. Rejects with an Error with
- * `code = "LEASE_LOST"` when yielding fails (the lease is gone, so stop).
- * If `signal` aborts while waiting, kills `slotfather yield`.
- */
-export function yieldSlots({ env = process.env, signal, spawnImpl = spawn } = {}) {
-  return new Promise((resolve, reject) => {
-    if (signal?.aborted) {
-      const error = new Error(`slotfather yield aborted (${signal.reason ?? "aborted"})`);
-      error.code = "LEASE_LOST";
-      reject(error);
-      return;
-    }
-    const child = spawnImpl("slotfather", ["yield"], { env, stdio: ["ignore", "pipe", "pipe"] });
-    let stdout = "";
-    let stderr = "";
-    child.stdout?.setEncoding?.("utf8");
-    child.stderr?.setEncoding?.("utf8");
-    child.stdout?.on?.("data", chunk => { stdout += chunk; });
-    child.stderr?.on?.("data", chunk => { stderr += chunk; });
-    const onAbort = () => {
-      try {
-        child.kill(typeof signal.reason === "string" && signal.reason.startsWith("SIG") ? signal.reason : "SIGTERM");
-      } catch {
-        // already exited
-      }
-    };
-    signal?.addEventListener("abort", onAbort, { once: true });
-    let settled = false;
-    const finish = err => {
-      if (settled) return;
-      settled = true;
-      signal?.removeEventListener("abort", onAbort);
-      if (err) reject(err);
-      else resolve();
-    };
-    child.on("error", err => {
-      const error = new Error(`slotfather yield failed (${err.message})`);
-      error.code = "LEASE_LOST";
-      finish(error);
-    });
-    child.on("close", (code, termSignal) => {
-      if (code === 0 && !signal?.aborted) {
-        finish();
-        return;
-      }
-      const detail = termSignal
-        ? `signal ${termSignal}`
-        : `exit ${code}: ${(stderr || stdout || "").trim().slice(0, 300)}`;
-      const error = new Error(`slotfather yield failed (${detail})`);
-      error.code = "LEASE_LOST";
-      finish(error);
-    });
-  });
 }

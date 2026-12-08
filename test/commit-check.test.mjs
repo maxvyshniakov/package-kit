@@ -83,8 +83,16 @@ test("withCommitWorktree checks out an exact commit and always cleans up for syn
   }
 });
 
-test("verifyCommands resolves release and browser commands for modern, historical, and minimal commits", async () => {
+test("verifyCommands resolves release and browser commands for modern, Lanefather, historical, and custom commits", async () => {
   const modern = tempRepository({
+    "package.json": { scripts: { verify: "lanefather verify" } },
+    "package-kit.config.mjs": "export default { release: { browser: true } };\n",
+  });
+  const lanefatherOnly = tempRepository({
+    "package.json": { scripts: {} },
+    ".lanefather.toml": "[[checks.steps]]\nname = \"unit\"\ncommand = [\"bun\", \"test\"]\n[[checks.steps]]\nname = \"e2e\"\nsuite = \"browser\"\ncommand = [\"bun\", \"run\", \"e2e\"]\n",
+  });
+  const legacyV1 = tempRepository({
     "package.json": { scripts: { verify: "package-kit verify" } },
     "package-kit.config.mjs": "export default { verify: { steps: () => [], browser: () => [] } };\n",
   });
@@ -96,10 +104,18 @@ test("verifyCommands resolves release and browser commands for modern, historica
     "scripts/verify.mjs": "",
   });
   const customBrowser = tempRepository({
-    "package.json": { scripts: { verify: "package-kit verify", "verify:browser": "playwright test && echo done" } },
+    "package.json": { scripts: { verify: "lanefather verify", "verify:browser": "playwright test && echo done" } },
   });
   try {
     assert.deepEqual(await verifyCommands(modern.root), {
+      release: ["bun", ["run", "verify", "--", "--release"]],
+      browser: ["bun", ["run", "verify", "--", "--browser", "--release"]],
+    });
+    assert.deepEqual(await verifyCommands(lanefatherOnly.root), {
+      release: ["lanefather", ["verify", "--release"]],
+      browser: ["lanefather", ["verify", "--suites", "browser", "--release"]],
+    });
+    assert.deepEqual(await verifyCommands(legacyV1.root), {
       release: ["bun", ["run", "verify", "--", "--release"]],
       browser: ["bun", ["run", "verify", "--", "--browser", "--release"]],
     });
@@ -117,7 +133,7 @@ test("verifyCommands resolves release and browser commands for modern, historica
     });
     assert.deepEqual(verifyCommand(legacyScript.root, false), ["node", ["scripts/verify.mjs"]]);
   } finally {
-    for (const repo of [modern, historical, customBrowser, legacyScript]) repo.cleanup();
+    for (const repo of [modern, lanefatherOnly, legacyV1, historical, customBrowser, legacyScript]) repo.cleanup();
   }
 });
 

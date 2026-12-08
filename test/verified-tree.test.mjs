@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 
-import { accepts, contextPlatform, findVerified, hostPlatform, labelsAllow, parsePlans, runVerifiedTree } from "../src/verified-tree.mjs";
+import { accepts, contextPlatform, findVerified, hostPlatform, labelsAllow, parsePlans, runVerifiedTree } from "../actions/verified-tree/verified-tree.mjs";
 
 const REPO = "owner/library";
 const TREE = "t".repeat(40);

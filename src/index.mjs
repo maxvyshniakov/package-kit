@@ -1,6 +1,4 @@
 // What a repository's package-kit.config.mjs may import.
-export { chain } from "./verify.mjs";
-export { changedPaths, createMatcher, planChecks, planSmoke } from "./plan.mjs";
 export { KIT_VERSION, BUN_VERSION } from "./toolchain.mjs";
 
 /** Identity, for editors: `export default defineConfig({ ... })`. */

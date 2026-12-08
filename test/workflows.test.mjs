@@ -61,37 +61,42 @@ test("package-kit's own main checks use the current action and ordinary verifica
 
 test("browser.yml builds once and runs every check after it in one job, under one lease", () => {
   const browser = read(path.join(workflowsDir, "browser.yml"));
-  assert.match(browser, /\n {8}run: node_modules\/\.bin\/package-kit heavy "\$SLOTS" sh -c 'eval "\$BUILD" && node_modules\/\.bin\/package-kit checks'\n/);
-  assert.match(browser, /PACKAGE_KIT_CHECKS: \$\{\{ inputs\.checks \}\}\n/);
+  assert.match(browser, /uses: maxvyshniakov\/package-kit\/actions\/browser-checks@v[\d.]+\n/);
+  assert.match(browser, /checks: \$\{\{ inputs\.checks \}\}\n/);
   // A job per check built Storybook once per check: three builds at once broke
   // Sid-Kit 0.41.1's checks on a self-hosted runner with a 10 GiB cap.
   assert.doesNotMatch(browser, /matrix:/, "one job, one build");
   assert.match(browser, /name: \$\{\{ join\(fromJSON\(inputs\.checks\)\.\*\.name, ' \+ '\) \}\}\n/, "the job is named by its checks");
   assert.doesNotMatch(browser, /- run: eval "\$BUILD"\n/, "the build must not run outside the lease");
+  assert.doesNotMatch(browser, /package-kit (?:heavy|checks)\b/, "browser.yml must not call removed CLI commands");
   for (const file of ["verify.yml", "browser.yml"]) {
     const text = read(path.join(workflowsDir, file));
     assert.match(text, /\n      slot-wait:\n/, file);
     assert.match(text, /PACKAGE_KIT_SLOT_WAIT: \$\{\{ inputs\.slot-wait \}\}\n/, file);
   }
+  const browserChecksAction = read(path.join(kitRoot, "actions/browser-checks/action.yml"));
+  assert.match(browserChecksAction, /exec slotfather run -n "\$SLOTS"/);
+  assert.match(browserChecksAction, /CHECKS_SCRIPT: \$\{\{ github\.action_path \}\}\/checks\.mjs/);
+  assert.ok(fs.existsSync(path.join(kitRoot, "actions/browser-checks/checks.mjs")));
 });
 
 test("every heavy step of the reusable workflows runs under a lease of the whole runner by default", () => {
   const leased = {
     "verify.yml": /\n {8}run: bun run verify -- \$RELEASE_ARGS \$VERIFY_ARGS\n/,
-    "deploy-storybook.yml": /run: node_modules\/\.bin\/package-kit heavy "\$SLOTS" sh -c 'bun run build && bun run storybook:build'\n/,
-    "browser.yml": /\n {8}run: node_modules\/\.bin\/package-kit heavy "\$SLOTS" sh -c 'eval "\$BUILD" && node_modules\/\.bin\/package-kit checks'\n/,
-    "release.yml": /run: node_modules\/\.bin\/package-kit heavy "\$SLOTS" sh -c 'eval "\$COMMAND"'\n/,
+    "deploy-storybook.yml": /exec slotfather run -n "\$SLOTS" "\$\{WAIT_ARGS\[@\]\}" -- sh -c 'bun run build && bun run storybook:build'\n/,
+    "browser.yml": /uses: maxvyshniakov\/package-kit\/actions\/browser-checks@v[\d.]+\n/,
+    "release.yml": /exec slotfather run -n "\$SLOTS" "\$\{WAIT_ARGS\[@\]\}" -- sh -c 'eval "\$COMMAND"'\n/,
   };
   for (const [file, step] of Object.entries(leased)) {
     const text = read(path.join(workflowsDir, file));
     assert.match(text, step, file);
     assert.match(text, /\n      slots:\n(?:        .*\n)*?        type: string\n        default: all\n/, `${file}: slots defaults to all`);
-    assert.match(text, /PACKAGE_KIT_SLOT_WAIT: \$\{\{ inputs\.slot-wait \}\}\n/, file);
+    assert.doesNotMatch(text, /package-kit (?:heavy|checks)\b/, `${file} must not invoke removed heavy/checks commands`);
     // Nothing heavy outside the lease: no build or check as a step of its own.
     assert.doesNotMatch(text, /- run: (bun run (build|storybook:build|storybook:prepare-deploy)|eval "\$(BUILD|CHECK|COMMAND)")\n/, `${file} runs a heavy step outside the lease`);
   }
   // prepare-deploy installs and builds the retained releases' Storybooks: heavy.
-  assert.match(read(path.join(workflowsDir, "deploy-storybook.yml")), /run: node_modules\/\.bin\/package-kit heavy "\$SLOTS" bun run storybook:prepare-deploy\n/);
+  assert.match(read(path.join(workflowsDir, "deploy-storybook.yml")), /exec slotfather run -n "\$SLOTS" "\$\{WAIT_ARGS\[@\]\}" -- bun run storybook:prepare-deploy\n/);
   // verify leases itself: the workflow tells it how many slots.
   assert.match(read(path.join(workflowsDir, "verify.yml")), /PACKAGE_KIT_VERIFY_SLOTS: \$\{\{ inputs\.slots \}\}\n/);
 });
@@ -153,6 +158,7 @@ console.log(JSON.stringify(shapes));`;
   assert.equal(result.status, 0, result.stderr);
   const shapes = JSON.parse(result.stdout);
   assert.deepEqual(shapes["setup-bun/action.yml"], { steps: 2 });
+  assert.deepEqual(shapes["browser-checks/action.yml"], { steps: 1 });
   assert.deepEqual(shapes["npm-publish/action.yml"], { steps: 4 });
   assert.deepEqual(shapes[NPM_RELEASE_WORKFLOW], { on: ["workflow_dispatch"], jobs: ["check", "publish"] });
   for (const file of reusable) assert.deepEqual(shapes[file].on, ["workflow_call"], file);
@@ -252,10 +258,10 @@ test("verified-tree.yml looks the tree up with read-only tokens and no checkout,
   for (const [, command] of text.matchAll(/run: (.+)/g)) assert.doesNotMatch(command, /\$\{\{/, command);
 });
 
-test("the verified-tree action runs the kit's lookup with Node alone", () => {
+test("the verified-tree action runs its lookup with Node alone", () => {
   const text = read(path.join(kitRoot, "actions/verified-tree/action.yml"));
-  assert.match(text, /run: node "\$GITHUB_ACTION_PATH\/\.\.\/\.\.\/src\/verified-tree\.mjs"\n/);
-  assert.ok(fs.existsSync(path.resolve(kitRoot, "actions/verified-tree", "../../src/verified-tree.mjs")));
+  assert.match(text, /run: node "\$GITHUB_ACTION_PATH\/verified-tree\.mjs"\n/);
+  assert.ok(fs.existsSync(path.resolve(kitRoot, "actions/verified-tree", "verified-tree.mjs")));
   assert.match(text, /PACKAGE_KIT_PLANS: \$\{\{ inputs\.plans \}\}\n/);
   assert.match(text, /PACKAGE_KIT_HEAD_SHA: \$\{\{ github\.event\.pull_request\.head\.sha \}\}\n/);
   assert.match(text, /\noutputs:\n {2}urls:\n(?: {4}.*\n)*? {4}value: \$\{\{ steps\.lookup\.outputs\.urls \}\}\n/);
@@ -284,9 +290,9 @@ test("verify.yml and browser.yml upload JUnit reports when the caller names them
     assert.match(upload, /if-no-files-found: warn/, file);
   }
   assert.match(read(path.join(workflowsDir, "verify.yml")), /path: \$\{\{ inputs\.junit \}\}\n/);
-  // package-kit checks writes its per-check timings beside the caller's reports.
+  // actions/browser-checks writes its per-check timings beside the caller's reports.
   const browser = read(path.join(workflowsDir, "browser.yml"));
-  assert.match(browser, /PACKAGE_KIT_CHECKS_JUNIT: \$\{\{ inputs\.junit != '' && 'package-kit-junit\/checks\.xml' \|\| '' \}\}\n/);
+  assert.match(browser, /junit: \$\{\{ inputs\.junit != '' && 'package-kit-junit\/checks\.xml' \|\| '' \}\}\n/);
   assert.match(browser, /path: \|\n {12}\$\{\{ inputs\.junit \}\}\n {12}package-kit-junit\/\n/);
 });
 
@@ -347,8 +353,7 @@ test("package-kit's own npm release checks verify --release, then publishes with
   assert.match(publish.steps[0].uses, /^actions\/checkout@[0-9a-f]{40}$/);
   assert.equal(publish.steps[0].with["fetch-depth"], 0);
   assert.deepEqual(publish.steps.slice(1).map(step => step.uses), ["./actions/setup-bun", "./actions/npm-publish"]);
-  // package-kit is not in its own node_modules/.bin.
-  assert.deepEqual(publish.steps[2].with, { kit: "src/cli.mjs" });
+  assert.equal(publish.steps[2].with, undefined);
   assert.deepEqual(notify.needs, ["publish"]);
   assert.equal(notify.if, "${{ github.ref == 'refs/heads/main' && vars.PACKAGE_KIT_CONSUMERS != '' }}");
   assert.deepEqual(notify.permissions, { contents: "read" });
@@ -427,12 +432,11 @@ test("the npm-publish action installs npm with trusted publishing, writes no tok
   assert.match(steps[2], /^name: Require the OIDC token/);
   assert.match(steps[2], /ACTIONS_ID_TOKEN_REQUEST_URL/);
   assert.match(steps[2], /exit 1/);
-  // The publication is heavy (prepack builds), so it leases like release.yml and defaults committer identity for annotated tags.
+  // The publication is heavy (prepack builds), so it leases via slotfather directly and defaults committer identity for annotated tags.
   assert.match(steps[3], /export GIT_COMMITTER_NAME="\$\{GIT_COMMITTER_NAME:-github-actions\[bot\]\}"\n/);
   assert.match(steps[3], /export GIT_COMMITTER_EMAIL="\$\{GIT_COMMITTER_EMAIL:-41898282\+github-actions\[bot\]@users\.noreply\.github\.com\}"\n/);
-  assert.match(steps[3], /exec "\$KIT" heavy "\$SLOTS" sh -c 'eval "\$COMMAND"'\n/);
-  assert.match(steps[3], /KIT: \$\{\{ inputs\.kit \}\}\n/);
-  assert.match(text, /\n {2}kit:\n(?: {4}.*\n)*? {4}default: node_modules\/\.bin\/package-kit\n/);
+  assert.match(steps[3], /exec slotfather run -n "\$SLOTS" "\$\{WAIT_ARGS\[@\]\}" -- sh -c 'eval "\$COMMAND"'\n/);
+  assert.doesNotMatch(steps[3], /package-kit heavy/);
   assert.match(steps[3], /COMMAND: \$\{\{ inputs\.command \}\}\n/);
   assert.match(text, /\n {2}command:\n(?: {4}.*\n)*? {4}default: bun run release:publish\n/);
 });

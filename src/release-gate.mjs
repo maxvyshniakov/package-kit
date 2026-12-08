@@ -32,7 +32,7 @@ import { passedRecord, trapSignals, verifyCommands, withCommitWorktree } from ".
 import { cleanEnvironment, commonGitDir, gitResult, gitRunner } from "./git.mjs";
 import { client as githubClient, repositoryOf } from "./github.mjs";
 import { compareVersions, isStableVersion, satisfiesRange } from "./semver.mjs";
-import { leaseSelf } from "./slotfather.mjs";
+import { leaseSelf } from "./lease.mjs";
 import { TOKEN_HINT, resolveToken } from "./token.mjs";
 import { KIT_VERSION, bunTooOld, localBunVersion } from "./toolchain.mjs";
 
@@ -547,8 +547,7 @@ export async function runReleaseGate(config, args = [], deps = {}) {
   const drift = checkCommitPackageKitDrift(config.root, sha, { env: gitEnv, kitVersion, headSha });
   if (drift.status === "stale") return fail(`release-gate: ${drift.message}.`);
 
-  const browserConfigured = Boolean(config.verify?.browser);
-  if (await lease(Math.max(config.verify?.slots ?? 1, browserConfigured ? config.verify?.browserSlots ?? 1 : 0), { env, purpose: "release-gate" })) return process.exitCode;
+  if (await lease(config.release?.slots ?? 1, { env, purpose: "release-gate" })) return process.exitCode;
 
   if (drift.status !== "ok") stderr.write(`release-gate: warning: ${drift.message}.\n`);
   const bunVersion = localBunVersion();
@@ -642,7 +641,7 @@ export async function runReleaseGate(config, args = [], deps = {}) {
       let commands = {};
       if (ok) {
         try {
-          commands = await verifyCommands(worktree);
+          commands = await verifyCommands(worktree, { releaseBrowser: config.release?.browser });
           if (!commands.release) throw new Error(`${short} has no verify script: nothing to gate`);
           chromium = await prepareChromium({ worktree, env: stepEnv, step });
           if (chromium) {
@@ -709,7 +708,7 @@ export async function runReleaseGate(config, args = [], deps = {}) {
           passedLegs.push("verify --browser");
         }
       } else if (ok) {
-        say("\nrelease-gate: no verify.browser in this commit's package-kit.config.mjs and no verify:browser script; no browser checks to run.\n");
+        say("\nrelease-gate: no browser checks declared (verify:browser script, .lanefather.toml browser suite, or release.browser); no browser checks to run.\n");
       }
       const attemptSeconds = (Date.now() - started) / 1000;
       const totalSeconds = skipReleaseLeg && typeof releaseSeconds === "number" ? attemptSeconds + releaseSeconds : attemptSeconds;

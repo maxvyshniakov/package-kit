@@ -3,11 +3,11 @@ import { spawnSync } from "node:child_process";
 import path from "node:path";
 import test from "node:test";
 
-import { parseChecks } from "../src/checks.mjs";
+import { parseChecks } from "../actions/browser-checks/checks.mjs";
 import { kitRoot } from "./fixtures.mjs";
 
-const cli = path.join(kitRoot, "src/cli.mjs");
-const checks = list => spawnSync(process.execPath, [cli, "checks"], { encoding: "utf8", env: { ...process.env, PACKAGE_KIT_CHECKS: JSON.stringify(list) } });
+const script = path.join(kitRoot, "actions/browser-checks/checks.mjs");
+const checks = list => spawnSync(process.execPath, [script], { encoding: "utf8", env: { ...process.env, PACKAGE_KIT_CHECKS: JSON.stringify(list) } });
 
 test("package-kit checks runs every check in order, after a failure too, and fails naming the failed ones", () => {
   const { status, stdout, stderr } = checks([
@@ -39,7 +39,7 @@ test("with PACKAGE_KIT_CHECKS_JUNIT, package-kit checks writes one JUnit testcas
   const fs = await import("node:fs");
   const os = await import("node:os");
   const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "checks-junit-")), "nested/checks.xml");
-  const { status } = spawnSync(process.execPath, [cli, "checks"], {
+  const { status } = spawnSync(process.execPath, [script], {
     encoding: "utf8",
     env: { ...process.env, PACKAGE_KIT_CHECKS_JUNIT: file, PACKAGE_KIT_CHECKS: JSON.stringify([{ name: "stories & <more>\u0007", run: "true" }, { name: "keyboard", run: "exit 2" }]) },
   });

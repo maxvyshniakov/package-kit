@@ -1,0 +1,40 @@
+name: Run browser checks under one lease
+description: >-
+  Builds Storybook once and runs each {name, run} check in order under one
+  slotfather lease (when slotfather is on PATH), writing optional JUnit XML.
+inputs:
+  checks:
+    description: 'JSON list of {"name", "run"} checks.'
+    required: true
+  build:
+    description: Shell commands that build what the checks read.
+    default: bun run build && bun run storybook:build
+  slots:
+    description: slotfather slots to lease where slotfather is installed; all holds the whole runner.
+    default: all
+  slot-wait:
+    description: Seconds to wait for a lease (0 waits as long as the job runs).
+    default: "0"
+  junit:
+    description: Path to write per-check JUnit XML, or empty to skip.
+    default: ""
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: |
+        if [ -z "${SLOTFATHER_LEASE:-}" ] && command -v slotfather >/dev/null 2>&1; then
+          WAIT_ARGS=()
+          if [ "${PACKAGE_KIT_SLOT_WAIT:-0}" -gt 0 ] 2>/dev/null; then
+            WAIT_ARGS=(--wait "$PACKAGE_KIT_SLOT_WAIT")
+          fi
+          exec slotfather run -n "$SLOTS" "${WAIT_ARGS[@]}" -- sh -c 'eval "$BUILD" && node "$CHECKS_SCRIPT"'
+        fi
+        exec sh -c 'eval "$BUILD" && node "$CHECKS_SCRIPT"'
+      env:
+        SLOTS: ${{ inputs.slots }}
+        PACKAGE_KIT_SLOT_WAIT: ${{ inputs.slot-wait }}
+        BUILD: ${{ inputs.build }}
+        PACKAGE_KIT_CHECKS: ${{ inputs.checks }}
+        PACKAGE_KIT_CHECKS_JUNIT: ${{ inputs.junit }}
+        CHECKS_SCRIPT: ${{ github.action_path }}/checks.mjs

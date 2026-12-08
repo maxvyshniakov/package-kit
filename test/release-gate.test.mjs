@@ -154,10 +154,10 @@ function gateFixture({ verifyExit = "0", browserExit, browser = false, historica
   const baseFiles = historical ? {
     "package.json": { name: "@maxvyshniakov/example", version: "0.2.0", scripts: { verify: "node scripts/verify.mjs", "verify:browser": "node scripts/verify.mjs --browser" } },
   } : {
-    "package.json": { name: "@maxvyshniakov/example", version: "0.2.0", scripts: { verify: "package-kit verify" } },
+    "package.json": { name: "@maxvyshniakov/example", version: "0.2.0", scripts: { verify: "lanefather verify" } },
     "package-kit.config.mjs": browser
-      ? 'export default { verify: { steps: () => [], browser: () => [] } };\n'
-      : "export default { verify: { steps: () => [] } };\n",
+      ? "export default { release: { browser: true } };\n"
+      : "export default {};\n",
   };
   const repository = tempRepository({ ...baseFiles, ...extraFiles }, { git: true });
   const { root } = repository;
@@ -236,7 +236,7 @@ test("the gate verifies the exact commit in a clean worktree and records a passe
     assert.match(log, /verify output verify -- --release/);
     assert.match(log, /release-gate: slotfather lease none/);
     assert.match(output, /no Playwright in this commit/);
-    assert.match(output, /no verify\.browser/);
+    assert.match(output, /no browser checks declared/);
     // A second run finds the commit attested and runs nothing.
     fixture.requests.length = 0;
     const again = await fixture.gate();
