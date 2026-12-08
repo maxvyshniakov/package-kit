@@ -26,7 +26,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   check:
-    uses: maxvyshniakov/package-kit/.github/workflows/verify.yml@v1.3.0
+    uses: maxvyshniakov/package-kit/.github/workflows/verify.yml@v2.0.0
     permissions:
       contents: read
       packages: read
@@ -45,5 +45,5 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-      - uses: maxvyshniakov/package-kit/actions/setup-bun@v1.3.0
-      - uses: maxvyshniakov/package-kit/actions/npm-publish@v1.3.0
+      - uses: maxvyshniakov/package-kit/actions/setup-bun@v2.0.0
+      - uses: maxvyshniakov/package-kit/actions/npm-publish@v2.0.0

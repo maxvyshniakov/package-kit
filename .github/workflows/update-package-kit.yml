@@ -10,7 +10,7 @@
 #       types: [package-kit-released]
 #   jobs:
 #     update:
-#       uses: maxvyshniakov/package-kit/.github/workflows/update-package-kit.yml@v1.3.0
+#       uses: maxvyshniakov/package-kit/.github/workflows/update-package-kit.yml@v2.0.0
 #       with:
 #         version: ${{ github.event.client_payload.version }}
 #       secrets:
@@ -80,7 +80,7 @@ jobs:
           ref: ${{ inputs.branch }}
           fetch-depth: 0
           persist-credentials: false
-      - uses: maxvyshniakov/package-kit/actions/setup-bun@v1.3.0
+      - uses: maxvyshniakov/package-kit/actions/setup-bun@v2.0.0
         with:
           install: "false"
       - name: Bump @maxvyshniakov/package-kit and workflow refs
