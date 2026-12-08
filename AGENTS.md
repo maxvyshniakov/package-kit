@@ -1,7 +1,7 @@
 # package-kit
 
 This repository owns `@maxvyshniakov/package-kit`. It holds the shared JS/TS package release, publish, changelog,
-packed-consumer, Storybook/shoot, file-budget, test-hygiene, and reusable CI workflow tooling (plus the legacy
+packed-consumer, Storybook/shoot, test-hygiene, and reusable CI workflow tooling (plus the legacy
 `verify`/`pre-push`/`lane-check` adapter for existing consumers: Sid-Kit, Data Grid, Inline Measure, Text Truncate).
 Generic declarative verification (`[[checks.steps]]`) and managed Git hooks (`lanefather hooks sync`) live in
 Lanefather; non-package repositories do not need `@maxvyshniakov/package-kit`.

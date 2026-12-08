@@ -181,7 +181,10 @@ test("removed keys say they were removed and what to do", () => {
     `changelog.versionSource: ${REMOVED_KEYS["changelog.versionSource"]}`,
     `fileBudget: ${REMOVED_KEYS.fileBudget}`,
   ]);
-  for (const message of Object.values(REMOVED_KEYS)) assert.match(message, /removed\b/);
+  for (const key of ["adopt", "rust", "changelog.versionSource"]) {
+    assert.match(REMOVED_KEYS[key], /removed in 0\.10\.0/);
+  }
+  assert.match(REMOVED_KEYS.fileBudget, /removed\b/);
 });
 
 test("sections and notify targets must be objects", () => {

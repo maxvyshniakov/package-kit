@@ -21,6 +21,22 @@ for (const command of ["tls", "adopt", "rust"]) {
   });
 }
 
+test("removed non-package commands friction, file-budget, check file-budget, and serve exit 1 with guidance", () => {
+  const cases = [
+    [["friction", "help"], "friction", /mastack friction/],
+    [["file-budget", "--all"], "file-budget", /project script or repository linter/],
+    [["check", "file-budget"], "file-budget", /project script or repository linter/],
+    [["serve", "."], "serve", /HTTP server or project script/],
+  ];
+  for (const [args, key, pattern] of cases) {
+    const result = cli(args);
+    assert.equal(result.status, 1, args.join(" "));
+    assert.equal(result.stdout, "", args.join(" "));
+    assert.equal(result.stderr, `${REMOVED_COMMANDS[key]}\n`, args.join(" "));
+    assert.match(result.stderr, pattern, args.join(" "));
+  }
+});
+
 test("help lists no removed command", () => {
   const result = cli(["help"]);
   assert.equal(result.status, 0);

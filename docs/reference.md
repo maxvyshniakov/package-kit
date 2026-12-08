@@ -241,7 +241,8 @@ export default {
 | `shoot <story id filter...> [<url>\|--url=] [--theme=] [--width=] [--browser=] [--out=] [--viewport]` | [Story screenshots](#story-screenshots) from a running Storybook, under a lease of `shoot.slots`. |
 | `test-hygiene [--init\|--update] [--base REF] [--warn-lowered]` | [Shrink-only test rules](#test-hygiene): fixed sleeps, timing assertions outside the perf suite, and opt-in UI, CSS/DOM, browser-sleep, console-spy and browser-mock rules. Runs without `package-kit.config.mjs` too. |
 | `verified-tree` | In a workflow: links each `PACKAGE_KIT_PLANS` plan to a passed result of the same tree ([skipping a verified tree](#skipping-a-verified-tree)). |
-| `tls`, `adopt`, `rust`, `friction`, `file-budget`, `serve` | Removed: each exits 1 and says what to use instead. |
+| `tls`, `adopt`, `rust` | Removed in 0.10.0: each exits 1 and says what to use instead. |
+| `friction`, `file-budget`, `serve` | Removed: each exits 1 and says what to use instead (`mastack friction`, a project script/linter, or a general HTTP server). |
 
 ## Test hygiene
 
