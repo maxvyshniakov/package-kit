@@ -1,0 +1,161 @@
+# Reusable: updates @maxvyshniakov/package-kit in a consumer repository to a
+# newly released version, updates maxvyshniakov/package-kit workflow/action
+# pins, installs dependencies, syncs package-kit-managed hooks when present,
+# runs `bun run verify`, and pushes directly to the target branch if green or
+# opens a pull request if verification fails.
+#
+#   on:
+#     repository_dispatch:
+#       types: [package-kit-released]
+#   jobs:
+#     update:
+#       uses: maxvyshniakov/package-kit/.github/workflows/update-package-kit.yml@v1.3.0
+#       with:
+#         version: ${{ github.event.client_payload.version }}
+#       secrets:
+#         token: ${{ secrets.WORKFLOW_UPDATE_TOKEN }}
+#
+# The caller grants contents: write, pull-requests: write, and packages: read.
+# Pushing changes to .github/workflows/* requires passing a PAT or GitHub App
+# token with `workflows` permission via secrets.token.
+name: update-package-kit
+on:
+  workflow_call:
+    inputs:
+      version:
+        description: Target @maxvyshniakov/package-kit version (x.y.z, optional leading v).
+        type: string
+        required: true
+      branch:
+        description: Target branch to update and push to when verify passes (or base branch for a fallback PR).
+        type: string
+        default: dev
+      runner:
+        description: runs-on, as JSON. A private repository may pass a self-hosted runner, for example '["self-hosted", "homelab"]'; in a public one a self-hosted label fails the job on a GitHub-hosted runner.
+        type: string
+        default: '["ubuntu-latest"]'
+      timeout-minutes:
+        description: Maximum duration of the update job.
+        type: number
+        default: 20
+    secrets:
+      token:
+        description: Optional token with workflows scope for pushing .github/workflows updates; defaults to github.token.
+        required: false
+jobs:
+  update:
+    name: Update package-kit
+    runs-on: ${{ github.event.repository.visibility == 'public' && contains(inputs.runner, 'self-hosted') && fromJSON('["ubuntu-latest"]') || fromJSON(inputs.runner) }}
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    permissions:
+      contents: write
+      pull-requests: write
+      packages: read
+    env:
+      GITHUB_TOKEN: ${{ github.token }}
+      STORYBOOK_DISABLE_TELEMETRY: "1"
+    steps:
+      - name: Refuse a self-hosted runner in a public repository
+        if: ${{ github.event.repository.visibility == 'public' && contains(inputs.runner, 'self-hosted') }}
+        run: |
+          echo "::error::A public repository must not run this workflow on a self-hosted runner: a pull request from a fork chooses the code it runs. Drop the runner input to use ubuntu-latest."
+          exit 1
+      - name: Validate version input
+        id: version
+        env:
+          TARGET_VERSION: ${{ inputs.version }}
+        run: |
+          VERSION="${TARGET_VERSION#v}"
+          if ! printf '%s' "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "::error::Invalid @maxvyshniakov/package-kit version: $TARGET_VERSION (expected x.y.z)"
+            exit 1
+          fi
+          echo "value=$VERSION" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.branch }}
+          fetch-depth: 0
+          token: ${{ secrets.token || github.token }}
+      - uses: maxvyshniakov/package-kit/actions/setup-bun@v1.3.0
+        with:
+          install: "false"
+      - name: Bump @maxvyshniakov/package-kit and workflow refs
+        env:
+          TARGET_VERSION: ${{ steps.version.outputs.value }}
+        run: |
+          node -e '
+            const fs = require("node:fs");
+            const path = require("node:path");
+            const version = process.env.TARGET_VERSION;
+            const manifest = fs.readFileSync("package.json", "utf8");
+            const nextManifest = manifest.replaceAll(
+              /"@maxvyshniakov\/package-kit"\s*:\s*"([~^]?)\d+\.\d+\.\d+"/g,
+              `"@maxvyshniakov/package-kit": "$1${version}"`,
+            );
+            if (nextManifest !== manifest) fs.writeFileSync("package.json", nextManifest);
+            const workflowsDir = path.join(".github", "workflows");
+            if (fs.existsSync(workflowsDir)) {
+              for (const entry of fs.readdirSync(workflowsDir)) {
+                if (!/\.ya?ml$/.test(entry)) continue;
+                const file = path.join(workflowsDir, entry);
+                const text = fs.readFileSync(file, "utf8");
+                const updated = text.replaceAll(
+                  /(maxvyshniakov\/package-kit\/[\w./-]+@)v\d+\.\d+\.\d+/g,
+                  `$1v${version}`,
+                );
+                if (updated !== text) fs.writeFileSync(file, updated);
+              }
+            }
+          '
+      - name: Install dependencies
+        run: bun install
+      - name: Sync managed hooks
+        run: |
+          if [ -d .githooks ] && grep -rq "Managed by @maxvyshniakov/package-kit" .githooks; then
+            bunx package-kit hooks sync
+          fi
+      - name: Check for changes
+        id: diff
+        run: |
+          if git status --porcelain | grep -q .; then
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Run verify
+        id: verify
+        if: steps.diff.outputs.changed == 'true'
+        continue-on-error: true
+        run: bun run verify
+      - name: Push update to target branch
+        if: steps.diff.outputs.changed == 'true' && steps.verify.outcome == 'success'
+        env:
+          TARGET_VERSION: ${{ steps.version.outputs.value }}
+          TARGET_BRANCH: ${{ inputs.branch }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit --no-verify -m "chore(deps): update @maxvyshniakov/package-kit to v$TARGET_VERSION"
+          git push --no-verify origin "HEAD:refs/heads/$TARGET_BRANCH"
+      - name: Open fallback pull request when verify fails
+        if: steps.diff.outputs.changed == 'true' && steps.verify.outcome != 'success'
+        env:
+          TARGET_VERSION: ${{ steps.version.outputs.value }}
+          TARGET_BRANCH: ${{ inputs.branch }}
+          GH_TOKEN: ${{ secrets.token || github.token }}
+        run: |
+          PR_BRANCH="chore/update-package-kit-v$TARGET_VERSION"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -b "$PR_BRANCH"
+          git add -A
+          git commit --no-verify -m "chore(deps): update @maxvyshniakov/package-kit to v$TARGET_VERSION"
+          git push --no-verify --force-with-lease origin "HEAD:refs/heads/$PR_BRANCH"
+          if [ "$(gh pr list --head "$PR_BRANCH" --state open --json number --jq 'length')" = "0" ]; then
+            gh pr create \
+              --base "$TARGET_BRANCH" \
+              --head "$PR_BRANCH" \
+              --title "chore(deps): update @maxvyshniakov/package-kit to v$TARGET_VERSION" \
+              --body "Automated update of \`@maxvyshniakov/package-kit\` to \`v$TARGET_VERSION\`. \`bun run verify\` failed on the runner, so this update was opened as a PR for review."
+          fi

@@ -12,7 +12,7 @@ import { kitRoot } from "./fixtures.mjs";
 
 const workflowsDir = path.join(kitRoot, ".github/workflows");
 const read = file => fs.readFileSync(file, "utf8");
-const reusable = ["verify.yml", "browser.yml", "deploy-storybook.yml", "release.yml"];
+const reusable = ["verify.yml", "browser.yml", "deploy-storybook.yml", "release.yml", "update-package-kit.yml"];
 const action = read(path.join(kitRoot, "actions/setup-bun/action.yml"));
 const actionFiles = fs.readdirSync(path.join(kitRoot, "actions")).map(dir => path.join(kitRoot, "actions", dir, "action.yml"));
 const npmAction = path.join(kitRoot, "actions/npm-publish/action.yml");
@@ -47,7 +47,7 @@ test("verify.yml passes --release for main and pull requests into main only", ()
 test("verify.yml checks out one commit unless the caller asks for history", () => {
   const text = read(path.join(workflowsDir, "verify.yml"));
   assert.match(text, /fetch-depth:\n(?:\s+\w.*\n)*?\s+default: 1\n/);
-  assert.match(text, / {8}uses: actions\/checkout@[0-9a-f]{40}\n {8}with:\n {10}fetch-depth: \$\{\{ inputs\.fetch-depth \}\}\n/);
+  assert.match(text, / {8}uses: actions\/checkout@[0-9a-f]{40}(?: # [^\n]+)?\n {8}with:\n {10}fetch-depth: \$\{\{ inputs\.fetch-depth \}\}\n/);
 });
 
 test("package-kit's own main checks use the current action and ordinary verification", () => {
@@ -202,6 +202,7 @@ test("every reusable job states its token permissions and no workflow uses pull_
     "browser.yml": ["contents: read", "packages: read"],
     "deploy-storybook.yml": ["contents: read", "packages: read"],
     "release.yml": ["contents: write", "packages: write"],
+    "update-package-kit.yml": ["contents: write", "pull-requests: write", "packages: read"],
   };
   for (const [file, scopes] of Object.entries(expected)) {
     const text = read(path.join(workflowsDir, file));
@@ -335,7 +336,8 @@ test("package-kit's own npm release checks verify --release, then publishes with
   const doc = JSON.parse(result.stdout);
   assert.deepEqual(Object.keys(doc.on), ["workflow_dispatch"]);
   assert.deepEqual(doc.permissions, { contents: "read" });
-  const { check, publish } = doc.jobs;
+  assert.deepEqual(Object.keys(doc.jobs), ["check", "publish", "notify"]);
+  const { check, publish, notify } = doc.jobs;
   assert.deepEqual(check.permissions, { contents: "read" });
   assert.deepEqual(check.steps.map(step => step.uses ?? step.run).slice(1), ["./actions/setup-bun", "bun run verify -- --release"]);
   assert.deepEqual(publish.needs, ["check"]);
@@ -347,7 +349,55 @@ test("package-kit's own npm release checks verify --release, then publishes with
   assert.deepEqual(publish.steps.slice(1).map(step => step.uses), ["./actions/setup-bun", "./actions/npm-publish"]);
   // package-kit is not in its own node_modules/.bin.
   assert.deepEqual(publish.steps[2].with, { kit: "src/cli.mjs" });
+  assert.deepEqual(notify.needs, ["publish"]);
+  assert.equal(notify.if, "${{ github.ref == 'refs/heads/main' && vars.PACKAGE_KIT_CONSUMERS != '' }}");
+  assert.deepEqual(notify.permissions, { contents: "read" });
+  assert.equal(notify["runs-on"], "ubuntu-latest");
+  assert.equal(notify.steps[1].env.DISPATCH_TOKEN, "${{ secrets.DISPATCH_TOKEN }}");
+  assert.equal(notify.steps[1].env.PACKAGE_KIT_CONSUMERS, "${{ vars.PACKAGE_KIT_CONSUMERS }}");
+  assert.match(notify.steps[1].run, /package-kit-released/);
+  assert.match(notify.steps[1].run, /client_payload:\s*\{\s*version\s*\}/);
+  assert.doesNotMatch(notify.steps[1].run, /\$\{\{/);
   assert.match(read(file), /npm trust github @maxvyshniakov\/package-kit --file release-npm\.yml --repo maxvyshniakov\/package-kit/);
+});
+
+test("all actions/checkout pins in workflows and templates use the Node 24 v7.0.1 SHA", () => {
+  const CHECKOUT_SHA = "3d3c42e5aac5ba805825da76410c181273ba90b1";
+  const files = [
+    ...fs.readdirSync(workflowsDir).map(file => path.join(workflowsDir, file)),
+    ...fs.readdirSync(path.join(kitRoot, "docs/templates")).map(file => path.join(kitRoot, "docs/templates", file)),
+  ];
+  let checked = 0;
+  for (const file of files) {
+    const text = read(file);
+    assert.doesNotMatch(text, /11d5960a326750d5838078e36cf38b85af677262/, `${path.basename(file)} still pins old actions/checkout`);
+    for (const [, sha] of text.matchAll(/uses:\s*actions\/checkout@([0-9a-f]{40})/g)) {
+      checked++;
+      assert.equal(sha, CHECKOUT_SHA, `${path.basename(file)}: expected actions/checkout@${CHECKOUT_SHA}`);
+    }
+  }
+  assert.ok(checked >= 8, `expected at least 8 actions/checkout pins, found ${checked}`);
+});
+
+test("update-package-kit.yml bumps deps and workflow refs, syncs managed hooks, verifies, and pushes or opens a PR", () => {
+  const file = path.join(workflowsDir, "update-package-kit.yml");
+  const script = `console.log(JSON.stringify(Bun.YAML.parse(await Bun.file(${JSON.stringify(file)}).text())));`;
+  const result = spawnSync("bun", ["-e", script], { encoding: "utf8" });
+  assert.equal(result.status, 0, result.stderr);
+  const doc = JSON.parse(result.stdout);
+  const { inputs } = doc.on.workflow_call;
+  assert.equal(inputs.version.required, true);
+  assert.equal(inputs.branch.default, "dev");
+  assert.equal(inputs.runner.default, '["ubuntu-latest"]');
+  const { update } = doc.jobs;
+  assert.deepEqual(update.permissions, { contents: "write", "pull-requests": "write", packages: "read" });
+  const text = read(file);
+  assert.match(text, /bun install/);
+  assert.match(text, /Managed by @maxvyshniakov\/package-kit/);
+  assert.match(text, /bunx package-kit hooks sync/);
+  assert.match(text, /run: bun run verify/);
+  assert.match(text, /git push --no-verify origin "HEAD:refs\/heads\/\$TARGET_BRANCH"/);
+  assert.match(text, /gh pr create/);
 });
 
 // release.yml's callers grant contents: write and packages: write. A new scope

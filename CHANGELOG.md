@@ -4,6 +4,20 @@ Versions and release rules: [README.md](README.md#versioning).
 
 ## Unreleased
 
+### Added
+
+- Add reusable workflow `.github/workflows/update-package-kit.yml` to bump `@maxvyshniakov/package-kit` and workflow refs in consumer repositories, sync managed hooks when present, run `bun run verify`, and push directly when green or open a pull request on failure (#30).
+- Add an optional `notify` job in `.github/workflows/release-npm.yml` (gated on `vars.PACKAGE_KIT_CONSUMERS` and `secrets.DISPATCH_TOKEN`) that sends `repository_dispatch` (`package-kit-released`) with the published version to configured consumer repositories (#30).
+- Export `./safari` (`./src/safari.mjs`) from `package.json` (#24).
+
+### Changed
+
+- Bump pinned `actions/checkout` references across `.github/workflows/*.yml` and `docs/templates/*.yml` to `3d3c42e5aac5ba805825da76410c181273ba90b1` (`v7.0.1`, Node 24 compatible) (#24).
+
+### Fixed
+
+- `check-changelogs` rejects `- Breaking:` bullets (case-insensitive) placed outside a `### Breaking` section and instructs moving them under `### Breaking` (with `No transition period:` when under `## Unreleased`) (#24).
+
 ## 1.3.0 - 2026-12-08
 
 ### Changed

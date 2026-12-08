@@ -19,6 +19,7 @@
     "./plan": "./src/plan.mjs",
     "./publish": "./src/publish.mjs",
     "./release": "./src/release.mjs",
+    "./safari": "./src/safari.mjs",
     "./serve": "./src/serve.mjs",
     "./shoot": "./src/shoot.mjs",
     "./test-hygiene": "./src/test-hygiene.mjs",
