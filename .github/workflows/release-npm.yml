@@ -70,8 +70,12 @@ jobs:
               .split(/[\s,]+/)
               .map(entry => entry.trim())
               .filter(Boolean);
-            if (!token || consumers.length === 0) {
-              console.log("Skipping consumer dispatch: DISPATCH_TOKEN or PACKAGE_KIT_CONSUMERS not configured.");
+            if (consumers.length === 0) {
+              console.log("Skipping consumer dispatch: PACKAGE_KIT_CONSUMERS not configured.");
+              process.exit(0);
+            }
+            if (!token) {
+              console.log("::warning::Skipping consumer dispatch: PACKAGE_KIT_CONSUMERS is set but DISPATCH_TOKEN secret is missing.");
               process.exit(0);
             }
             const { version } = JSON.parse(fs.readFileSync("package.json", "utf8"));

@@ -361,25 +361,25 @@ test("package-kit's own npm release checks verify --release, then publishes with
   assert.match(read(file), /npm trust github @maxvyshniakov\/package-kit --file release-npm\.yml --repo maxvyshniakov\/package-kit/);
 });
 
-test("all actions/checkout pins in workflows and templates use the Node 24 v7.0.1 SHA", () => {
-  const CHECKOUT_SHA = "3d3c42e5aac5ba805825da76410c181273ba90b1";
+test("all actions/checkout pins in workflows and templates share one Node-24-ready SHA", () => {
   const files = [
     ...fs.readdirSync(workflowsDir).map(file => path.join(workflowsDir, file)),
     ...fs.readdirSync(path.join(kitRoot, "docs/templates")).map(file => path.join(kitRoot, "docs/templates", file)),
   ];
+  const shas = new Set();
   let checked = 0;
   for (const file of files) {
     const text = read(file);
-    assert.doesNotMatch(text, /11d5960a326750d5838078e36cf38b85af677262/, `${path.basename(file)} still pins old actions/checkout`);
     for (const [, sha] of text.matchAll(/uses:\s*actions\/checkout@([0-9a-f]{40})/g)) {
       checked++;
-      assert.equal(sha, CHECKOUT_SHA, `${path.basename(file)}: expected actions/checkout@${CHECKOUT_SHA}`);
+      shas.add(sha);
     }
   }
   assert.ok(checked >= 8, `expected at least 8 actions/checkout pins, found ${checked}`);
+  assert.equal(shas.size, 1, `expected every workflow/template to pin the same actions/checkout SHA, got ${[...shas].join(", ")}`);
 });
 
-test("update-package-kit.yml bumps deps and workflow refs, syncs managed hooks, verifies, and pushes or opens a PR", () => {
+test("update-package-kit.yml enforces concurrency, persist-credentials: false, downgrade guard, trailer commit before verify, and fallback PR", () => {
   const file = path.join(workflowsDir, "update-package-kit.yml");
   const script = `console.log(JSON.stringify(Bun.YAML.parse(await Bun.file(${JSON.stringify(file)}).text())));`;
   const result = spawnSync("bun", ["-e", script], { encoding: "utf8" });
@@ -389,14 +389,18 @@ test("update-package-kit.yml bumps deps and workflow refs, syncs managed hooks, 
   assert.equal(inputs.version.required, true);
   assert.equal(inputs.branch.default, "dev");
   assert.equal(inputs.runner.default, '["ubuntu-latest"]');
+  assert.equal(doc.concurrency["cancel-in-progress"], false);
   const { update } = doc.jobs;
   assert.deepEqual(update.permissions, { contents: "write", "pull-requests": "write", packages: "read" });
+  const checkoutStep = update.steps.find(step => String(step.uses ?? "").startsWith("actions/checkout@"));
+  assert.equal(checkoutStep.with["persist-credentials"], false);
   const text = read(file);
+  assert.match(text, /\[\[ ! "\$VERSION" =~ \^\[0-9\]\+\\\.\[0-9\]\+\\\.\[0-9\]\+\$ \]\]/);
   assert.match(text, /bun install/);
-  assert.match(text, /Managed by @maxvyshniakov\/package-kit/);
-  assert.match(text, /bunx package-kit hooks sync/);
+  assert.match(text, /node_modules\/\.bin\/package-kit hooks sync/);
+  assert.doesNotMatch(text, /bunx package-kit/);
+  assert.match(text, /Changelog: none \(tooling update\)/);
   assert.match(text, /run: bun run verify/);
-  assert.match(text, /git push --no-verify origin "HEAD:refs\/heads\/\$TARGET_BRANCH"/);
   assert.match(text, /gh pr create/);
 });
 

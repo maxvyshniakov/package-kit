@@ -10,45 +10,13 @@
 import fs from "node:fs";
 import path from "node:path";
 
-import { NO_TRANSITION, parseChangelog, satisfiesCaret } from "./changelog.mjs";
+import { parseChangelog, satisfiesCaret } from "./changelog.mjs";
 import { MANIFEST_FILE, releasedPackages } from "./packages.mjs";
-
-const MISPLACED_BREAKING = /^- breaking:/i;
-
-function misplacedBreakingIssues(changelog) {
-  const lines = changelog.replace(/\r\n/g, "\n").split("\n");
-  const issues = [];
-  let releaseHeading = null;
-  let subsection = null;
-  for (const [index, line] of lines.entries()) {
-    if (line.startsWith("## ")) {
-      releaseHeading = line;
-      subsection = null;
-      continue;
-    }
-    const heading = /^### (.+)$/.exec(line);
-    if (heading) {
-      subsection = heading[1];
-      continue;
-    }
-    if (!releaseHeading || subsection === "Breaking") continue;
-    if (MISPLACED_BREAKING.test(line)) {
-      const location = subsection ? `under "### ${subsection}"` : `outside "### Breaking"`;
-      const reason = releaseHeading === "## Unreleased"
-        ? ` with its required "${NO_TRANSITION} <why>" explanation`
-        : "";
-      issues.push(
-        `line ${index + 1}: breaking entry ${location} in "${releaseHeading}"; move it under "### Breaking"${reason}: "${line.slice(0, 60)}"`,
-      );
-    }
-  }
-  return issues;
-}
 
 export function changelogIssues({ name, version, changelog, lockedVersion, archiveVersions = [] }, { release = false, quickStart = "docs/GETTING_STARTED.md" } = {}) {
   if (changelog === undefined) return ["missing CHANGELOG.md"];
   const parsed = parseChangelog(changelog);
-  const issues = [...parsed.errors, ...misplacedBreakingIssues(changelog)];
+  const issues = [...parsed.errors];
   if (parsed.title && parsed.title !== `${name} Changelog`) {
     issues.push(`title must be "# ${name} Changelog"`);
   }

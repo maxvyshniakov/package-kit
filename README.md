@@ -250,7 +250,7 @@ jobs:
 ```
 
 The verification and browser jobs never hold more than `contents: read` and `packages: read`; only `release.yml`
-writes. Package-Kit's own pull-request checks use GitHub-hosted runners. In a public repository, a pull request from a
+and `update-package-kit.yml` write. Package-Kit's own pull-request checks use GitHub-hosted runners. In a public repository, a pull request from a
 fork runs the workflow files of that pull request, so it can choose any runner registered to the repository: do not
 register a self-hosted runner on a public repository, or require approval for every outside contributor's workflow
 runs. Before the heavy jobs, `verified-tree.yml` can look up a passed result for the same tree and plan (another branch,

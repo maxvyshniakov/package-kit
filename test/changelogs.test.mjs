@@ -6,10 +6,10 @@ import { changelog } from "./fixtures.mjs";
 
 const pkg = { name: "@maxvyshniakov/example", version: "0.2.0" };
 
-test("rejects - Breaking: bullets inside non-Breaking sections (case-insensitive)", () => {
+test("rejects - Breaking: bullets inside non-Breaking Unreleased sections (case-insensitive, indented or spaced)", () => {
   for (const [heading, bullet] of [
     ["Added", "- Breaking: dropped support for Node 18."],
-    ["Changed", "- breaking: renamed the default export."],
+    ["Changed", "  -  breaking: renamed the default export."],
     ["Fixed", "- BREAKING: removed legacy fallback path."],
   ]) {
     const text = changelog.replace(
@@ -24,7 +24,7 @@ test("rejects - Breaking: bullets inside non-Breaking sections (case-insensitive
   }
 });
 
-test("rejects - Breaking: bullets placed directly under a release heading without ### Breaking", () => {
+test("rejects - Breaking: bullets placed directly under ## Unreleased without ### Breaking", () => {
   const text = changelog.replace(
     "### Fixed\n\n- Fixed a thing.\n",
     "- Breaking: removed old flag.\n",
@@ -36,16 +36,12 @@ test("rejects - Breaking: bullets placed directly under a release heading withou
   assert.match(issues[0], /No transition period:/);
 });
 
-test("rejects - Breaking: in a released non-Breaking section without requiring Unreleased transition text", () => {
+test("leaves historical released sections untouched when they contain - Breaking: outside ### Breaking", () => {
   const text = changelog.replace(
     "### Breaking\n\n- Breaking: removed a prop.\n",
     "### Changed\n\n- Breaking: removed a prop.\n",
   );
-  const issues = changelogIssues({ ...pkg, changelog: text });
-  assert.equal(issues.length, 1);
-  assert.match(issues[0], /under "### Changed" in "## 0\.2\.0 - 2026-09-20"/);
-  assert.match(issues[0], /move it under "### Breaking"/);
-  assert.doesNotMatch(issues[0], /No transition period:/);
+  assert.deepEqual(changelogIssues({ ...pkg, changelog: text }), []);
 });
 
 test("allows - Breaking: inside ### Breaking and ordinary bullets mentioning breaking without the prefix", () => {

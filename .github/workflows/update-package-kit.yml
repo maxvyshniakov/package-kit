@@ -1,8 +1,9 @@
 # Reusable: updates @maxvyshniakov/package-kit in a consumer repository to a
 # newly released version, updates maxvyshniakov/package-kit workflow/action
 # pins, installs dependencies, syncs package-kit-managed hooks when present,
-# runs `bun run verify`, and pushes directly to the target branch if green or
-# opens a pull request if verification fails.
+# commits the exact update files with a Changelog: none trailer, runs
+# `bun run verify`, and pushes directly to the target branch if green or opens
+# a pull request if verification or push fails.
 #
 #   on:
 #     repository_dispatch:
@@ -40,8 +41,11 @@ on:
         default: 20
     secrets:
       token:
-        description: Optional token with workflows scope for pushing .github/workflows updates; defaults to github.token.
+        description: Token with workflows scope for pushing .github/workflows updates; defaults to github.token when workflows do not change.
         required: false
+concurrency:
+  group: update-package-kit-${{ inputs.branch }}
+  cancel-in-progress: false
 jobs:
   update:
     name: Update package-kit
@@ -52,7 +56,6 @@ jobs:
       pull-requests: write
       packages: read
     env:
-      GITHUB_TOKEN: ${{ github.token }}
       STORYBOOK_DISABLE_TELEMETRY: "1"
     steps:
       - name: Refuse a self-hosted runner in a public repository
@@ -62,11 +65,12 @@ jobs:
           exit 1
       - name: Validate version input
         id: version
+        shell: bash
         env:
           TARGET_VERSION: ${{ inputs.version }}
         run: |
           VERSION="${TARGET_VERSION#v}"
-          if ! printf '%s' "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+          if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
             echo "::error::Invalid @maxvyshniakov/package-kit version: $TARGET_VERSION (expected x.y.z)"
             exit 1
           fi
@@ -75,19 +79,38 @@ jobs:
         with:
           ref: ${{ inputs.branch }}
           fetch-depth: 0
-          token: ${{ secrets.token || github.token }}
+          persist-credentials: false
       - uses: maxvyshniakov/package-kit/actions/setup-bun@v1.3.0
         with:
           install: "false"
       - name: Bump @maxvyshniakov/package-kit and workflow refs
+        id: bump
         env:
           TARGET_VERSION: ${{ steps.version.outputs.value }}
         run: |
           node -e '
             const fs = require("node:fs");
             const path = require("node:path");
-            const version = process.env.TARGET_VERSION;
+            const version = process.env.TARGET_VERSION || "";
+            if (!/^\d+\.\d+\.\d+$/.test(version)) {
+              console.error(`::error::Invalid version: ${version}`);
+              process.exit(1);
+            }
+            const cmp = (a, b) => {
+              const pa = a.split(".").map(Number), pb = b.split(".").map(Number);
+              for (let i = 0; i < 3; i++) if (pa[i] !== pb[i]) return pa[i] - pb[i];
+              return 0;
+            };
             const manifest = fs.readFileSync("package.json", "utf8");
+            const currentMatch = manifest.match(/"@maxvyshniakov\/package-kit"\s*:\s*"[~^]?(\d+\.\d+\.\d+)"/);
+            if (!currentMatch) {
+              console.log("No @maxvyshniakov/package-kit pin in package.json; skipping.");
+              process.exit(0);
+            }
+            if (cmp(currentMatch[1], version) >= 0) {
+              console.log(`Current @maxvyshniakov/package-kit ${currentMatch[1]} is already >= ${version}; skipping downgrade/no-op.`);
+              process.exit(0);
+            }
             const nextManifest = manifest.replaceAll(
               /"@maxvyshniakov\/package-kit"\s*:\s*"([~^]?)\d+\.\d+\.\d+"/g,
               `"@maxvyshniakov/package-kit": "$1${version}"`,
@@ -111,51 +134,64 @@ jobs:
         run: bun install
       - name: Sync managed hooks
         run: |
-          if [ -d .githooks ] && grep -rq "Managed by @maxvyshniakov/package-kit" .githooks; then
-            bunx package-kit hooks sync
+          if [ -d .githooks ] && grep -rq "Managed by @maxvyshniakov/package-kit" .githooks && [ -x node_modules/.bin/package-kit ]; then
+            node_modules/.bin/package-kit hooks sync
           fi
-      - name: Check for changes
+      - name: Commit exact update files before verify
         id: diff
+        env:
+          TARGET_VERSION: ${{ steps.version.outputs.value }}
+          HAS_WORKFLOW_TOKEN: ${{ secrets.token != '' }}
         run: |
-          if git status --porcelain | grep -q .; then
-            echo "changed=true" >> "$GITHUB_OUTPUT"
-          else
+          paths=()
+          for p in package.json bun.lock .github/workflows .githooks; do
+            [ -e "$p" ] && paths+=("$p")
+          done
+          git add -- "${paths[@]}"
+          if git diff --cached --quiet; then
             echo "changed=false" >> "$GITHUB_OUTPUT"
+            exit 0
           fi
+          if git diff --cached --name-only | grep -q '^\.github/workflows/' && [ "$HAS_WORKFLOW_TOKEN" != "true" ]; then
+            echo "::error::Workflow files changed but secrets.token (with workflows scope) was not provided."
+            exit 1
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit --no-verify -m "chore(deps): update @maxvyshniakov/package-kit to v$TARGET_VERSION" -m "Changelog: none (tooling update)"
+          echo "changed=true" >> "$GITHUB_OUTPUT"
       - name: Run verify
         id: verify
         if: steps.diff.outputs.changed == 'true'
         continue-on-error: true
         run: bun run verify
-      - name: Push update to target branch
-        if: steps.diff.outputs.changed == 'true' && steps.verify.outcome == 'success'
+      - name: Push update to target branch or open fallback PR
+        if: steps.diff.outputs.changed == 'true'
         env:
           TARGET_VERSION: ${{ steps.version.outputs.value }}
           TARGET_BRANCH: ${{ inputs.branch }}
-        run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add -A
-          git commit --no-verify -m "chore(deps): update @maxvyshniakov/package-kit to v$TARGET_VERSION"
-          git push --no-verify origin "HEAD:refs/heads/$TARGET_BRANCH"
-      - name: Open fallback pull request when verify fails
-        if: steps.diff.outputs.changed == 'true' && steps.verify.outcome != 'success'
-        env:
-          TARGET_VERSION: ${{ steps.version.outputs.value }}
-          TARGET_BRANCH: ${{ inputs.branch }}
+          VERIFY_OUTCOME: ${{ steps.verify.outcome }}
+          PUSH_TOKEN: ${{ secrets.token || github.token }}
           GH_TOKEN: ${{ secrets.token || github.token }}
+          RUN_ID: ${{ github.run_id }}
         run: |
-          PR_BRANCH="chore/update-package-kit-v$TARGET_VERSION"
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git checkout -b "$PR_BRANCH"
-          git add -A
-          git commit --no-verify -m "chore(deps): update @maxvyshniakov/package-kit to v$TARGET_VERSION"
-          git push --no-verify --force-with-lease origin "HEAD:refs/heads/$PR_BRANCH"
-          if [ "$(gh pr list --head "$PR_BRANCH" --state open --json number --jq 'length')" = "0" ]; then
+          AUTH_HEADER="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$PUSH_TOKEN" | base64 | tr -d '\n')"
+          PUSHED=false
+          if [ "$VERIFY_OUTCOME" = "success" ]; then
+            if git -c "http.https://github.com/.extraheader=$AUTH_HEADER" push --no-verify origin "HEAD:refs/heads/$TARGET_BRANCH"; then
+              PUSHED=true
+            else
+              echo "::warning::Direct push to $TARGET_BRANCH was rejected (branch moved during verify); opening fallback PR."
+            fi
+          fi
+          if [ "$PUSHED" != "true" ]; then
+            PR_BRANCH="chore/update-package-kit-v$TARGET_VERSION-$RUN_ID"
+            git -c "http.https://github.com/.extraheader=$AUTH_HEADER" push --no-verify origin "HEAD:refs/heads/$PR_BRANCH"
+            REASON="\`bun run verify\` failed on the runner"
+            [ "$VERIFY_OUTCOME" = "success" ] && REASON="direct push to \`$TARGET_BRANCH\` was rejected after verify passed"
             gh pr create \
               --base "$TARGET_BRANCH" \
               --head "$PR_BRANCH" \
               --title "chore(deps): update @maxvyshniakov/package-kit to v$TARGET_VERSION" \
-              --body "Automated update of \`@maxvyshniakov/package-kit\` to \`v$TARGET_VERSION\`. \`bun run verify\` failed on the runner, so this update was opened as a PR for review."
+              --body "Automated update of \`@maxvyshniakov/package-kit\` to \`v$TARGET_VERSION\`. Opened as a PR because $REASON."
           fi

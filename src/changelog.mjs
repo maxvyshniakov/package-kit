@@ -72,6 +72,7 @@ export function parseChangelog(text) {
       if (unreleased !== null) errors.push(`line ${section.line}: duplicate "## Unreleased"`);
       unreleased = trimBlank(section.body).join("\n");
       errors.push(...breakingWithoutReason(section));
+      errors.push(...misplacedBreaking(section));
       continue;
     }
     const release = RELEASE_HEADING.exec(section.heading);
@@ -134,6 +135,29 @@ function breakingWithoutReason(section) {
     }
   }
   close();
+  return errors;
+}
+
+// Reject "- Breaking:" bullets placed outside "### Breaking" in "## Unreleased" (aligned with publish.mjs's hasBreakingEntry).
+const MISPLACED_BREAKING = /^\s*-\s+breaking:/i;
+
+function misplacedBreaking(section) {
+  const errors = [];
+  let subsection = null;
+  for (const [offset, line] of section.body.entries()) {
+    const heading = /^### (.+)$/.exec(line);
+    if (heading) {
+      subsection = heading[1];
+      continue;
+    }
+    if (subsection === "Breaking") continue;
+    if (MISPLACED_BREAKING.test(line)) {
+      const location = subsection ? `under "### ${subsection}"` : `outside "### Breaking"`;
+      errors.push(
+        `line ${section.line + 1 + offset}: breaking entry ${location} in "${section.heading}"; move it under "### Breaking" with its required "${NO_TRANSITION} <why>" explanation: "${line.trim().slice(0, 60)}"`,
+      );
+    }
+  }
   return errors;
 }
 
