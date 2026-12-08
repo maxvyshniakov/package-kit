@@ -9,6 +9,11 @@ Versions and release rules: [README.md](README.md#versioning).
 - Remove the non-package commands `friction`, `file-budget` (`check file-budget`), and `serve`, along with the `@maxvyshniakov/package-kit/serve` and `@maxvyshniakov/package-kit/friction-contract.json` exports, the top-level `file-budget` helpers, and the `fileBudget` config section (#39). Each removed command exits 1 with what to use instead (`mastack friction`, a project script or repository linter, or a general HTTP server / project script). To upgrade, delete any `fileBudget` section from `package-kit.config.mjs`, remove `file-budget` / `check file-budget` / `serve` / `friction` scripts, and replace any `@maxvyshniakov/package-kit/serve` or top-level `file-budget` helper imports.
   No transition period: `friction` was deprecated in 0.10.0 in favor of `mastack friction`, and a cross-repository audit of all four library consumers (`sid-kit`, `data-grid`, `inline-measure`, `text-truncate`) confirmed zero consumers use `package-kit file-budget`, `fileBudget`, `package-kit serve`, or `@maxvyshniakov/package-kit/serve`; consumers pin exact versions so nothing breaks until they upgrade.
 
+### Added
+
+- Document the shared `@tanstack/oracles` convention (`docs/reference.md`: exact devDependency pin, `oracles/*.oracle.test.ts` + `*-model.ts` layout, deterministic push-gate `oracles` step vs nightly `ORACLE_RUNS_MULTIPLIER=25` + `oracle-gaps`, and the failing-seed `Replay:` contract) (#35).
+- Add dependency-free deterministic seeded property tests (`test/properties.test.mjs`, `SEED` override) covering `runSteps` DAG/cheap-tier/failure/slot/memory/worker scheduling, `semver` total ordering, compound ranges and `nextVersion`, `glob` agreement with an independent recursive reference matcher, `changelog` parse/format round-trip stability, and `maskJs` length, newline and comment/string masking semantics (#36).
+
 ## 1.3.0 - 2026-12-08
 
 ### Changed
