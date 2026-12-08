@@ -46,12 +46,16 @@ the [changelog](CHANGELOG.md). Use it as is, fork it, or borrow its ideas. Issue
 
 | Tool | Question it answers |
 | --- | --- |
-| **Package-Kit** | Which checks run, did they pass, and is this exact package revision ready to publish? |
-| [**Lanefather**](https://github.com/maxvyshniakov/fathers/tree/main/lanefather) | Who owns this task's paths, what was verified, and can its branch be integrated and finished? |
+| **Package-Kit** | Is this Bun/npm JavaScript or TypeScript package ready to release and publish (changelog, packed consumer, Storybook/shoot, test hygiene, file budgets, reusable CI workflows)? |
+| [**Lanefather**](https://github.com/maxvyshniakov/fathers/tree/main/lanefather) | Who owns this task's paths, which declarative checks run (`[[checks.steps]]`, `lanefather verify`, `lanefather hooks sync`), and can its branch be integrated and promoted? |
 | [**Slotfather**](https://github.com/maxvyshniakov/fathers/tree/main/slotfather) | When may this expensive command use the shared machine, and how much capacity does it reserve? |
 
-Use Package-Kit on its own for verification and releases. Add Slotfather when processes share a constrained machine;
-without it, Package-Kit's commands run directly. Add Lanefather when coordinating parallel branches or agents.
+Non-package repositories (apps, backend services, or monorepos that do not publish npm packages) do not need
+`@maxvyshniakov/package-kit`: Lanefather owns generic declarative verification (`[[checks.steps]]` + `lanefather verify`)
+and managed Git hooks (`lanefather hooks sync` / `install`). Use Package-Kit for JS/TS libraries that publish packages
+or use its package-specific helpers (`release`, `publish`, `release-gate`, `check-changelog-entries`, `packed-consumer`,
+`shoot`, `file-budget`, `test-hygiene`). Add Slotfather when processes share a constrained machine; without it,
+Package-Kit's commands run directly. Add Lanefather when coordinating parallel branches or agents.
 A lane registration does not reserve machine capacity.
 
 ## Requirements and availability
@@ -174,7 +178,14 @@ The check reads only Git: the same commits give the same answer everywhere.
 
 ## Working with Lanefather
 
-A consumer using parallel lanes supplies `.lanefather.toml` with its project identity, state location and:
+For repositories using Lanefather's built-in declarative runner (`[[checks.steps]]` in `.lanefather.toml`), Lanefather
+owns verification (`lanefather verify`) and the `pre-push` / `reference-transaction` hooks (`lanefather hooks sync`).
+When `.lanefather.toml` declares `[[checks.steps]]`, `package-kit hooks sync` and `package-kit check` automatically
+defer `pre-push` and `lane-check` to Lanefather while continuing to manage `commit-msg` (when `changelog.paths` is
+configured) and `reference-transaction`. Non-package repositories do not need `@maxvyshniakov/package-kit` at all.
+
+For legacy JS/TS library consumers whose verification stays in `package-kit.config.mjs`, supply `.lanefather.toml` with
+its project identity, state location and:
 
 ```toml
 [checks]

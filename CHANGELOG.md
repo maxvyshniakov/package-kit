@@ -4,6 +4,11 @@ Versions and release rules: [README.md](README.md#versioning).
 
 ## Unreleased
 
+### Changed
+
+- Clarify the scope boundary between `@maxvyshniakov/package-kit` (JS/TS package release, publish, changelog, packed-consumer, Storybook/shoot, file-budget, test-hygiene, and CI workflows) and Lanefather's built-in declarative verify runner and `lanefather hooks sync` (`fathers#303`, #38): non-package repositories no longer need `@maxvyshniakov/package-kit`.
+- `package-kit hooks sync` and `package-kit check` (`hookOptions` / `managedHooks` / `usesLanefatherBuiltinVerify`) automatically defer `pre-push` and `lane-check` to Lanefather when `.lanefather.toml` declares `[[checks.steps]]`, and `syncHooks` refuses to overwrite a Lanefather-managed `.githooks/pre-push` unless `hooks.managed` explicitly selects `"pre-push"` (#38).
+
 ## 1.2.2 - 2026-11-29
 
 ### Changed

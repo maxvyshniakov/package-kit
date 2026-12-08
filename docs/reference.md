@@ -225,7 +225,7 @@ export default {
 | `verify [--release] [--browser] [--changed] [--base REF] [--plan] [--json] [--no-reuse] [--keep-going]` | Runs the config's steps side by side, within the run's memory. Output streams with a step prefix. The first failure stops the rest (unless `--keep-going` is set, which lets independent steps finish while dependants stay blocked) and prints that step's last 80 lines; a step past its timeout fails and its whole process tree is stopped; a signal stops every step, and a reaper stops them when verify is killed outright. With `--changed [--base REF]` (default `HEAD`), runs only checks whose `inputs` (or transitive `needs` producers' `inputs`) changed, plus `always` checks, falling back to a full run when an unowned path changed (`--plan [--json]` prints the plan without taking a lease or running checks). Steps with `cheap: true` run in the cheap-first tier before heavier steps; a red cheap step stops heavier steps from starting. On a clean committed checkout, passed checks are reused per `(HEAD^{tree}, platform, command, runtime, transitive needs)` unless `--no-reuse`, `PACKAGE_KIT_NO_REUSE=1`, or a local-source override (such as `SID_KIT_SOURCE`) is set (producers still run if any dependent is uncached). Under a `--yieldable` Slotfather lease (`SLOTFATHER_YIELD`), yields between checks when a waiter asks. The summary shows the peak RSS and each step's measured peak beside its declared `memory`: the resident memory of the step's whole process tree, browsers in sessions of their own included, and on Linux the job cgroup's peak. |
 | `pre-push` | Runs from `.githooks/pre-push`. Verifies each pushed commit in a clean temporary worktree (`--release` for `main`), once per commit. Refuses Bun older than 1.4.4. Skip once with `git push --no-verify`. |
 | `hooks install` | `prepare`: points `core.hooksPath` at `.githooks`, unless someone set another path or `CI` is set. |
-| `hooks sync` | Writes the managed hooks into `.githooks`: a `pre-push` shim and `reference-transaction`; `lane-check` with a `.lanefather.toml`; `commit-msg` with `changelog.paths`. `hooks.managed` keeps only the named ones. Other hooks there are the repository's own, and an existing `commit-msg` of its own is never replaced. |
+| `hooks sync` | Writes the managed hooks into `.githooks`: a `pre-push` shim and `reference-transaction`; `lane-check` with a legacy `.lanefather.toml`; `commit-msg` with `changelog.paths`. When `.lanefather.toml` declares Lanefather's built-in `[[checks.steps]]` runner, `pre-push` and `lane-check` are deferred to `lanefather hooks sync`. `hooks.managed` keeps only the named ones. Other hooks there are the repository's own, and an existing `commit-msg` of its own or Lanefather-managed `pre-push` is never replaced. |
 | `hooks check` / `hooks status` | The tracked managed hooks match the kit / Git would run every tracked hook. |
 | `check` | `hooks check`. Every `maxvyshniakov/package-kit/...@` reference in `.github/workflows` names the installed version. `packageManager` names `bun@1.4.4`. |
 | `check-changelogs [--release]` | Changelog format (including one `### <Heading>` of each kind per release), version agreement (`package.json`, the newest release, `bun.lock`, quick start archives) and peer ranges. `--release`: no unreleased entries. |
@@ -450,9 +450,12 @@ A repository's agent instructions can link here and carry this paragraph:
 
 Package-Kit does not orchestrate parallel work; the maintainer's agents follow their own orchestration process.
 [Lanefather](https://github.com/maxvyshniakov/fathers/tree/main/lanefather) supplies lanes, path claims, integration, independent
-review and protected-branch promotion for projects that configure it. package-kit supplies verification and package
-release/publish commands. Slotfather leases the machine while those commands execute; an active lane itself holds
-no machine slots.
+review, protected-branch promotion, and generic declarative verification (`[[checks.steps]]`, `lanefather verify`,
+`lanefather hooks sync`) for all repositories. Non-package repositories do not need `@maxvyshniakov/package-kit`.
+Package-Kit supplies JS/TS package release/publish, changelog, packed-consumer, Storybook/shoot, file-budget,
+test-hygiene, and reusable CI workflow commands (plus the legacy `package-kit-lane` adapter for libraries that keep
+verification in `package-kit.config.mjs`). Slotfather leases the machine while those commands execute; an active lane
+itself holds no machine slots.
 
 A consumer adopting parallel lanes keeps its check-contract adapter and project seams in `.lanefather.toml`.
 Follow that project's orchestration instructions and configured command (`lanefather`, or a project wrapper):

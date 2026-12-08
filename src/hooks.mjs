@@ -121,16 +121,27 @@ export const MANAGED_HOOKS = ["pre-push", "reference-transaction", "lane-check",
 const MANAGED_MARK = "# Managed by @maxvyshniakov/package-kit";
 // What the managed hooks said before the rename: sync still replaces those.
 const LEGACY_MANAGED_MARK = "# Managed by @maxvyshniakov/repo-kit";
+const LANEFATHER_MANAGED_MARK = "# Managed by lanefather";
+const BUILTIN_VERIFY_RE = /^\s*\[\[checks\.steps\]\]\s*(?:#.*)?$/m;
+
+/** True when `.lanefather.toml` declares Lanefather's built-in `[[checks.steps]]` runner (fathers#303). */
+export function usesLanefatherBuiltinVerify(root) {
+  const file = path.join(root, ".lanefather.toml");
+  if (!fs.existsSync(file)) return false;
+  return BUILTIN_VERIFY_RE.test(fs.readFileSync(file, "utf8"));
+}
 
 /**
  * { name: contents } of every managed hook that applies: lane-check with
  * `lane`, commit-msg with `commitMsg`, reference-transaction outside package-kit
- * itself; `only` (hooks.managed) keeps just the hooks it names.
+ * itself; when `lanefatherHooks` is true (Lanefather's built-in `[[checks.steps]]`
+ * runner), pre-push and lane-check are deferred to `lanefather hooks sync`;
+ * `only` (hooks.managed) keeps just the hooks it names.
  */
-export function managedHooks({ self = false, lane = false, commitMsg = false, only } = {}) {
+export function managedHooks({ self = false, lane = false, commitMsg = false, lanefatherHooks = false, only } = {}) {
   const hooks = {
-    "pre-push": prePushShim({ self }),
-    ...(lane ? { "lane-check": laneCheckShim() } : {}),
+    ...(!lanefatherHooks ? { "pre-push": prePushShim({ self }) } : {}),
+    ...(lane && !lanefatherHooks ? { "lane-check": laneCheckShim() } : {}),
     ...(commitMsg ? { "commit-msg": commitMsgShim({ self }) } : {}),
     ...(!self ? { "reference-transaction": fs.readFileSync(path.join(kitRoot, "hooks/reference-transaction"), "utf8") } : {}),
   };
@@ -148,10 +159,12 @@ function isSelf(root) {
 /** managedHooks' options for a repository and its config (withDefaults; {} for the defaults). */
 export function hookOptions(root, config = {}) {
   const paths = config.changelog?.paths;
+  const builtinVerify = usesLanefatherBuiltinVerify(root);
   return {
     self: isSelf(root),
-    lane: fs.existsSync(path.join(root, ".lanefather.toml")),
+    lane: !builtinVerify && fs.existsSync(path.join(root, ".lanefather.toml")),
     commitMsg: paths !== undefined && paths !== null,
+    lanefatherHooks: builtinVerify,
     only: config.hooks?.managed,
   };
 }
@@ -171,6 +184,15 @@ export function syncHooks(root, config = {}) {
   const managed = text => text.includes(MANAGED_MARK) || text.includes(LEGACY_MANAGED_MARK);
   if (hooks["commit-msg"] && fs.existsSync(own) && !managed(fs.readFileSync(own, "utf8"))) {
     throw new Error(".githooks/commit-msg is the repository's own; move its checks elsewhere (or rename it) before package-kit manages commit-msg");
+  }
+  const prePushFile = path.join(dir, "pre-push");
+  if (
+    hooks["pre-push"]
+    && !config.hooks?.managed?.includes("pre-push")
+    && fs.existsSync(prePushFile)
+    && fs.readFileSync(prePushFile, "utf8").includes(LANEFATHER_MANAGED_MARK)
+  ) {
+    throw new Error(".githooks/pre-push is managed by lanefather; configure [[checks.steps]] in .lanefather.toml or set hooks.managed explicitly");
   }
   for (const [name, contents] of Object.entries(hooks)) {
     fs.writeFileSync(path.join(dir, name), contents, { mode: 0o755 });

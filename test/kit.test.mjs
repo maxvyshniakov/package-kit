@@ -7,7 +7,7 @@ import test from "node:test";
 
 import { KIT_VERSION, kitIssues, kitReferences, packageManagerIssues, workflowIssues } from "../src/check.mjs";
 import { leasedCommand, runLeased } from "../src/slotfather.mjs";
-import { hookIssues, hookStatus, installHooks, managedHooks, REFERENCE_TRANSACTION_SHA256, sha256, syncHooks } from "../src/hooks.mjs";
+import { hookIssues, hookOptions, hookStatus, installHooks, managedHooks, REFERENCE_TRANSACTION_SHA256, sha256, syncHooks, usesLanefatherBuiltinVerify } from "../src/hooks.mjs";
 import { bunTooOld, BUN_VERSION, resolveToken } from "../src/token.mjs";
 import { isolatedGitEnv, kitRoot, tempRepository } from "./fixtures.mjs";
 
@@ -108,6 +108,51 @@ test("hooks sync writes executable managed hooks that hooks check accepts, and l
     assert.equal(fs.readFileSync(path.join(repository.root, ".githooks/pre-commit"), "utf8"), "#!/bin/sh\nexit 0\n");
     fs.appendFileSync(path.join(repository.root, ".githooks/reference-transaction"), "# local edit\n");
     assert.match(hookIssues(repository.root).join("\n"), /\.githooks\/reference-transaction differs from package-kit's/);
+  } finally {
+    repository.cleanup();
+  }
+});
+
+test("hooks sync and check defer pre-push and lane-check when .lanefather.toml declares [[checks.steps]]", () => {
+  const lanefatherPrePush = "#!/bin/sh\n# Managed by lanefather (lanefather hooks sync); do not edit.\nexec lanefather hooks pre-push \"$@\"\n";
+  const repository = tempRepository({
+    "package.json": { name: "@maxvyshniakov/example" },
+    ".lanefather.toml": "project = \"example\"\n[[checks.steps]]\nname = \"unit\"\ncommand = [\"bun\", \"test\"]\n",
+    ".githooks/pre-push": lanefatherPrePush,
+  });
+  try {
+    assert.equal(usesLanefatherBuiltinVerify(repository.root), true);
+    const opts = hookOptions(repository.root, { changelog: { paths: ["src/**"] } });
+    assert.equal(opts.lane, false);
+    assert.equal(opts.lanefatherHooks, true);
+    assert.equal(opts.commitMsg, true);
+
+    quietly(() => syncHooks(repository.root, { changelog: { paths: ["src/**"] } }));
+    assert.deepEqual(hookIssues(repository.root, { changelog: { paths: ["src/**"] } }), []);
+    assert.equal(fs.existsSync(path.join(repository.root, ".githooks/lane-check")), false);
+    assert.equal(fs.readFileSync(path.join(repository.root, ".githooks/pre-push"), "utf8"), lanefatherPrePush);
+    assert.equal(fs.existsSync(path.join(repository.root, ".githooks/commit-msg")), true);
+    assert.equal(fs.existsSync(path.join(repository.root, ".githooks/reference-transaction")), true);
+  } finally {
+    repository.cleanup();
+  }
+});
+
+test("legacy .lanefather.toml keeps lane-check and refuses to clobber a Lanefather-managed pre-push", () => {
+  const lanefatherPrePush = "#!/bin/sh\n# Managed by lanefather (lanefather hooks sync); do not edit.\nexec lanefather hooks pre-push \"$@\"\n";
+  const repository = tempRepository({
+    "package.json": { name: "@maxvyshniakov/legacy" },
+    ".lanefather.toml": "[checks]\nverify = \".githooks/lane-check\"\n# [[checks.steps]]\n",
+  });
+  try {
+    assert.equal(usesLanefatherBuiltinVerify(repository.root), false);
+    quietly(() => syncHooks(repository.root));
+    assert.equal(fs.existsSync(path.join(repository.root, ".githooks/lane-check")), true);
+    assert.deepEqual(hookIssues(repository.root), []);
+
+    fs.writeFileSync(path.join(repository.root, ".githooks/pre-push"), lanefatherPrePush, { mode: 0o755 });
+    assert.throws(() => quietly(() => syncHooks(repository.root)), /managed by lanefather/);
+    assert.equal(fs.readFileSync(path.join(repository.root, ".githooks/pre-push"), "utf8"), lanefatherPrePush);
   } finally {
     repository.cleanup();
   }
