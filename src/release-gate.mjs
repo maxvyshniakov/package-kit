@@ -187,7 +187,7 @@ export function writeGateState(recordDir, sha, state) {
   return file;
 }
 
-/** Parses failed step names from `package-kit verify` output/logs. */
+/** Parses failed step names from verify output/logs (scripts/verify.mjs, lanefather verify, or legacy package-kit verify). */
 export function parseFailedSteps(output) {
   if (!output) return [];
   const seen = new Set();
@@ -201,6 +201,10 @@ export function parseFailedSteps(output) {
   for (const line of output.split("\n")) {
     const summaryMatch = /^\s+FAIL\s+(.+?)\s+\([^)]+\)\s*$/.exec(line);
     if (summaryMatch) add(summaryMatch[1]);
+    const scriptMatch = /^verify:\s+FAIL\s+(.+?)\s+\([^)]+\)\s*$/.exec(line);
+    if (scriptMatch) add(scriptMatch[1]);
+    const laneMatch = /^\s*\[FAIL\]\s+(.+?)(?:\s+\([^)]+\))?\s*$/.exec(line);
+    if (laneMatch) add(laneMatch[1]);
     const tailMatch = /^=== (.+?) (?:failed|timed out after [^;]+);/.exec(line);
     if (tailMatch) add(tailMatch[1]);
   }
@@ -641,7 +645,7 @@ export async function runReleaseGate(config, args = [], deps = {}) {
       let commands = {};
       if (ok) {
         try {
-          commands = await verifyCommands(worktree, { releaseBrowser: config.release?.browser });
+          commands = await verifyCommands(worktree);
           if (!commands.release) throw new Error(`${short} has no verify script: nothing to gate`);
           chromium = await prepareChromium({ worktree, env: stepEnv, step });
           if (chromium) {
@@ -653,7 +657,7 @@ export async function runReleaseGate(config, args = [], deps = {}) {
           }
           if (commands.browser && !chromium) {
             record("software Chromium", false, "no Playwright");
-            say("release-gate: verify.browser is configured, but this commit has no Playwright: the gate cannot start its Chromium with software compositing as CI did.\n", stderr);
+            say("release-gate: browser checks are configured, but this commit has no Playwright: the gate cannot start its Chromium with software compositing as CI did.\n", stderr);
             ok = false;
             failedLeg = "software Chromium";
             failedExitCode = 1;

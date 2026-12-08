@@ -6,27 +6,27 @@ slots = 1
 [[checks.steps]]
 name = "changelogs"
 command = ["bun", "run", "check:changelogs"]
-inputs = ["CHANGELOG.md", "package.json", "bun.lock", "README.md", "docs/**"]
+inputs = ["CHANGELOG.md", "package.json", "package-kit.config.mjs", "bun.lock", "README.md", "docs/**"]
 cheap = true
 
 [[checks.steps]]
 name = "kit-check"
 command = ["bun", "run", "check"]
-inputs = [".githooks/**", ".github/workflows/**", "actions/**", "package.json", "src/check.mjs", "src/hooks.mjs", "src/toolchain.mjs"]
+inputs = [".githooks/**", ".github/workflows/**", "actions/**", "package.json", "package-kit.config.mjs", "src/check.mjs", "src/hooks.mjs", "src/toolchain.mjs"]
 cheap = true
 
 [[checks.steps]]
 name = "test-hygiene"
 command = ["bun", "run", "check:hygiene"]
-inputs = ["test/**", "src/test-hygiene*.mjs", "package-kit.config.mjs"]
+inputs = ["test/**", "test-hygiene-baseline.json", "src/test-hygiene*.mjs", "package-kit.config.mjs"]
 cheap = true
 
 [[checks.steps]]
 name = "tests"
 command = ["bun", "run", "test"]
-inputs = ["src/**", "actions/**", "test/**", ".github/workflows/**", "docs/**", "package.json", "package-kit.config.mjs"]
+inputs = ["src/**", "actions/**", "scripts/**", "test/**", ".github/workflows/**", ".lanefather.toml", "docs/**", "package.json", "package-kit.config.mjs"]
 
 [[checks.steps]]
 name = "packed-consumer"
 command = ["bun", "run", "check:consumer"]
-inputs = ["src/**", "package.json", "package-kit.config.mjs", "README.md", "docs/reference.md", "CHANGELOG.md", "LICENSE"]
+inputs = ["bin/**", "src/**", "package.json", "package-kit.config.mjs", "README.md", "docs/reference.md", "CHANGELOG.md", "LICENSE"]

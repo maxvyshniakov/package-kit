@@ -40,7 +40,7 @@ const releaseArgs = "RELEASE_ARGS: ${{ (github.ref == 'refs/heads/main' || githu
 test("verify.yml passes --release for main and pull requests into main only", () => {
   const text = read(path.join(workflowsDir, "verify.yml"));
   assert.ok(text.includes(releaseArgs));
-  assert.match(text, /\n {8}run: bun run verify -- \$RELEASE_ARGS \$VERIFY_ARGS\n/);
+  assert.match(text, /exec slotfather run -n "\$SLOTS" "\$\{WAIT_ARGS\[@\]\}" -- sh -c 'bun run verify -- \$RELEASE_ARGS \$VERIFY_ARGS'\n/);
   assert.match(text, /args:\n(?:\s+\w.*\n)*?\s+default: ""\n/, "args must not default to --release");
 });
 
@@ -82,7 +82,7 @@ test("browser.yml builds once and runs every check after it in one job, under on
 
 test("every heavy step of the reusable workflows runs under a lease of the whole runner by default", () => {
   const leased = {
-    "verify.yml": /\n {8}run: bun run verify -- \$RELEASE_ARGS \$VERIFY_ARGS\n/,
+    "verify.yml": /exec slotfather run -n "\$SLOTS" "\$\{WAIT_ARGS\[@\]\}" -- sh -c 'bun run verify -- \$RELEASE_ARGS \$VERIFY_ARGS'\n/,
     "deploy-storybook.yml": /exec slotfather run -n "\$SLOTS" "\$\{WAIT_ARGS\[@\]\}" -- sh -c 'bun run build && bun run storybook:build'\n/,
     "browser.yml": /uses: maxvyshniakov\/package-kit\/actions\/browser-checks@v[\d.]+\n/,
     "release.yml": /exec slotfather run -n "\$SLOTS" "\$\{WAIT_ARGS\[@\]\}" -- sh -c 'eval "\$COMMAND"'\n/,
@@ -97,8 +97,8 @@ test("every heavy step of the reusable workflows runs under a lease of the whole
   }
   // prepare-deploy installs and builds the retained releases' Storybooks: heavy.
   assert.match(read(path.join(workflowsDir, "deploy-storybook.yml")), /exec slotfather run -n "\$SLOTS" "\$\{WAIT_ARGS\[@\]\}" -- bun run storybook:prepare-deploy\n/);
-  // verify leases itself: the workflow tells it how many slots.
-  assert.match(read(path.join(workflowsDir, "verify.yml")), /PACKAGE_KIT_VERIFY_SLOTS: \$\{\{ inputs\.slots \}\}\n/);
+  // verify.yml leases directly via slotfather run instead of dead PACKAGE_KIT_VERIFY_SLOTS.
+  assert.doesNotMatch(read(path.join(workflowsDir, "verify.yml")), /PACKAGE_KIT_VERIFY_SLOTS/);
 });
 
 test("third-party actions are pinned by commit SHA", () => {
@@ -403,6 +403,8 @@ test("update-package-kit.yml enforces concurrency, persist-credentials: false, d
   assert.match(text, /\[\[ ! "\$VERSION" =~ \^\[0-9\]\+\\\.\[0-9\]\+\\\.\[0-9\]\+\$ \]\]/);
   assert.match(text, /bun install/);
   assert.match(text, /node_modules\/\.bin\/package-kit hooks sync/);
+  assert.match(text, /major_bump=/);
+  assert.match(text, /MAJOR_BUMP/);
   assert.doesNotMatch(text, /bunx package-kit/);
   assert.match(text, /Changelog: none \(tooling update\)/);
   assert.match(text, /run: bun run verify/);

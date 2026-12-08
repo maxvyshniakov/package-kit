@@ -1,6 +1,5 @@
-// Repository-relative path glob compiler and matcher shared by change-aware
-// verification planning (plan.mjs) and the changelog-entry guard
-// (changelog-entries.mjs).
+// Repository-relative path glob compiler and matcher shared by the
+// changelog-entry guard (changelog-entries.mjs) and test hygiene rules.
 
 function escapeRegExp(text) {
   return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");

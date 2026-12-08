@@ -4,9 +4,9 @@
 
 One active branch, `main`, also the cleanup base. Version tags mark releases.
 Existing `dev` is historical and is not updated by ordinary work.
-The pre-push hook runs `bun run verify` on the exact outgoing commit in a clean
-worktree; do not repeat the gate before pushing. Its ordinary-main policy permits
-Unreleased changelog entries. Release validation remains explicit.
+The Lanefather-managed pre-push hook runs `.lanefather.toml`'s steps on the exact
+outgoing commit in a clean worktree; do not repeat the gate before pushing. Its
+ordinary-main policy permits Unreleased changelog entries. Release validation remains explicit.
 
 ## Push
 

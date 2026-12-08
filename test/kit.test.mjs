@@ -30,7 +30,23 @@ test("package-kit manages only the package-specific commit-msg changelog guard",
   assert.deepEqual(managedHooks(), {});
   assert.deepEqual(managedHooks({ self: true }), {});
   assert.ok(managedHooks({ commitMsg: true })["commit-msg"]);
-  assert.throws(() => managedHooks({ commitMsg: true, only: ["pre-push"] }), /expected a list of commit-msg/);
+  assert.throws(() => managedHooks({ commitMsg: true, only: ["pre-push"] }), /pre-push moved to Lanefather in 2\.0\.0.*lanefather hooks sync --force/);
+  assert.throws(() => managedHooks({ commitMsg: true, only: ["unknown-hook"] }), /expected a list of commit-msg/);
+});
+
+test("hookIssues flags stale 1.x package-kit pre-push and lane-check hooks", () => {
+  const repository = tempRepository({
+    "package.json": { name: "@maxvyshniakov/example" },
+    ".githooks/pre-push": "#!/bin/sh\n# Managed by @maxvyshniakov/package-kit (package-kit hooks sync); do not edit.\nexec node \"$cli\" pre-push \"$@\"\n",
+    ".githooks/lane-check": "#!/bin/sh\n# Managed by @maxvyshniakov/package-kit (package-kit hooks sync); do not edit.\n",
+  });
+  try {
+    const issues = hookIssues(repository.root);
+    assert.ok(issues.some(line => /pre-push is a removed 1\.x package-kit hook.*lanefather hooks sync --force/.test(line)));
+    assert.ok(issues.some(line => /lane-check is a removed 1\.x package-kit hook.*\[\[checks\.steps\]\]/.test(line)));
+  } finally {
+    repository.cleanup();
+  }
 });
 
 test("hooks sync writes executable commit-msg when changelog.paths is set and leaves repository and lanefather hooks untouched", () => {

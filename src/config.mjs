@@ -40,8 +40,7 @@ export class LegacyConfigError extends Error {
 export function legacyEnvironmentWarnings(env = process.env) {
   return Object.keys(env).filter(name => name.startsWith("REPO_KIT_")).sort().map(name => {
     const renamed = name.replace(/^REPO_KIT_/, "PACKAGE_KIT_");
-    const lane = name.startsWith("REPO_KIT_SLOT_") ? '; in .lanefather.toml set slot_env = "PACKAGE_KIT_SLOT"' : "";
-    return `package-kit: ${name} is ignored since the rename from repo-kit; set ${renamed}${lane}`;
+    return `package-kit: ${name} is ignored since the rename from repo-kit; set ${renamed}`;
   });
 }
 
@@ -157,7 +156,24 @@ export function configIssues(raw) {
       });
     }
   }
-  issues.push(...publishValueIssues(raw.publish));
+  issues.push(...publishValueIssues(raw.publish), ...releaseValueIssues(raw.release));
+  return issues;
+}
+
+function releaseValueIssues(release) {
+  if (!isPlainObject(release)) return [];
+  const issues = [];
+  const { slots, browser } = release;
+  if (slots !== undefined && !(Number.isInteger(slots) && slots > 0)) {
+    issues.push(`release.slots must be a positive integer, got ${JSON.stringify(slots)}`);
+  }
+  if (
+    browser !== undefined
+    && typeof browser !== "boolean"
+    && !(Array.isArray(browser) && browser.length > 0 && browser.every(item => typeof item === "string" && item.length > 0))
+  ) {
+    issues.push(`release.browser must be a boolean or a non-empty command array of strings, got ${JSON.stringify(browser)}`);
+  }
   return issues;
 }
 
@@ -197,10 +213,10 @@ export function findRoot(start = process.cwd()) {
   }
 }
 
-// package-kit.config.mjs may import "@maxvyshniakov/package-kit". The pre-push shim
-// can run this copy from the main checkout for a linked worktree that has no
-// node_modules, where Node would not find the package from the config's
-// directory; resolve the package to this copy, as a self-reference.
+// package-kit.config.mjs may import "@maxvyshniakov/package-kit". Prefer normal
+// resolution from the config's directory (so a worktree with its own locked
+// version resolves that version), falling back to this copy when a linked
+// worktree has no node_modules installed.
 const kitPackage = new URL("../package.json", import.meta.url).href;
 let resolvingSelf = false;
 function resolveSelf() {
@@ -209,7 +225,11 @@ function resolveSelf() {
   nodeModule.registerHooks({
     resolve(specifier, context, nextResolve) {
       if (specifier === "@maxvyshniakov/package-kit" || specifier.startsWith("@maxvyshniakov/package-kit/")) {
-        return nextResolve(specifier, { ...context, parentURL: kitPackage });
+        try {
+          return nextResolve(specifier, context);
+        } catch {
+          return nextResolve(specifier, { ...context, parentURL: kitPackage });
+        }
       }
       return nextResolve(specifier, context);
     },

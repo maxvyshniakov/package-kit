@@ -1,5 +1,5 @@
-// `package-kit verified-tree`, and the actions/verified-tree step: has this tree
-// already passed these checks anywhere? A check result belongs to a tree and a
+// The actions/verified-tree step: has this tree already passed these checks
+// anywhere? A check result belongs to a tree and a plan, not to a branch or a
 // plan, not to a branch or a commit. The tree is `git rev-parse <sha>^{tree}`:
 // it holds the workflow files, the kit's configuration and the lockfile, so
 // two commits with one tree run the same checks the same way. The plan is the

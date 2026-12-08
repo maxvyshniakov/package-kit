@@ -11,7 +11,7 @@ Only the latest release is supported.
 
 ## What is in scope
 
-- The pre-push, release-gate and publish commands: anything that lets a pushed commit, a package archive or a
+- The release-gate, publish, and commit-msg commands: anything that lets a commit, a package archive or a
   registry response run code or publish something the maintainer did not intend.
 - The reusable workflows and the `setup-bun` action: token permissions, secret handling, and inputs reaching a shell.
 

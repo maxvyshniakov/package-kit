@@ -45,9 +45,11 @@ exec node "$cli" commit-msg "$@"
 }
 
 export const MANAGED_HOOKS = ["commit-msg"];
+const REMOVED_HOOKS = ["pre-push", "lane-check", "reference-transaction"];
 const MANAGED_MARK = "# Managed by @maxvyshniakov/package-kit";
 // What managed hooks said before the rename: sync still replaces those.
 const LEGACY_MANAGED_MARK = "# Managed by @maxvyshniakov/repo-kit";
+const isPackageKitManaged = text => text.includes(MANAGED_MARK) || text.includes(LEGACY_MANAGED_MARK);
 
 /**
  * { name: contents } of every package-kit managed hook that applies:
@@ -59,9 +61,14 @@ export function managedHooks({ self = false, commitMsg = false, only } = {}) {
     ...(commitMsg ? { "commit-msg": commitMsgShim({ self }) } : {}),
   };
   if (only === undefined) return hooks;
-  const unknown = Array.isArray(only) ? only.filter(name => !MANAGED_HOOKS.includes(name)) : [only];
+  const list = Array.isArray(only) ? only : [only];
+  const removed = list.filter(name => REMOVED_HOOKS.includes(name));
+  if (removed.length) {
+    throw new Error(`hooks.managed: ${removed.join(", ")} moved to Lanefather in 2.0.0 (run lanefather hooks sync --force); package-kit manages only ${MANAGED_HOOKS.join(", ")}`);
+  }
+  const unknown = list.filter(name => !MANAGED_HOOKS.includes(name));
   if (unknown.length) throw new Error(`hooks.managed: expected a list of ${MANAGED_HOOKS.join(", ")}, got ${JSON.stringify(only)}`);
-  return Object.fromEntries(Object.entries(hooks).filter(([name]) => only.includes(name)));
+  return Object.fromEntries(Object.entries(hooks).filter(([name]) => list.includes(name)));
 }
 
 function isSelf(root) {
@@ -85,8 +92,7 @@ export function syncHooks(root, config = {}) {
   const dir = path.join(root, ".githooks");
   fs.mkdirSync(dir, { recursive: true });
   const own = path.join(dir, "commit-msg");
-  const managed = text => text.includes(MANAGED_MARK) || text.includes(LEGACY_MANAGED_MARK);
-  if (hooks["commit-msg"] && fs.existsSync(own) && !managed(fs.readFileSync(own, "utf8"))) {
+  if (hooks["commit-msg"] && fs.existsSync(own) && !isPackageKitManaged(fs.readFileSync(own, "utf8"))) {
     throw new Error(".githooks/commit-msg is the repository's own; move its checks elsewhere (or rename it) before package-kit manages commit-msg");
   }
   for (const [name, contents] of Object.entries(hooks)) {
@@ -104,6 +110,16 @@ export function hookIssues(root, config = {}) {
     if (!fs.existsSync(file)) issues.push(`.githooks/${name} is missing; run package-kit hooks sync`);
     else if (fs.readFileSync(file, "utf8") !== contents) issues.push(`.githooks/${name} differs from package-kit's; run package-kit hooks sync`);
     else if (!(fs.statSync(file).mode & 0o111)) issues.push(`.githooks/${name} is not executable`);
+  }
+  const staleHooks = [
+    ["pre-push", "run lanefather hooks sync --force to replace it with Lanefather's pre-push hook"],
+    ["lane-check", "delete .githooks/lane-check and declare [[checks.steps]] in .lanefather.toml"],
+  ];
+  for (const [name, hint] of staleHooks) {
+    const file = path.join(root, ".githooks", name);
+    if (fs.existsSync(file) && isPackageKitManaged(fs.readFileSync(file, "utf8"))) {
+      issues.push(`.githooks/${name} is a removed 1.x package-kit hook; ${hint}`);
+    }
   }
   return issues;
 }

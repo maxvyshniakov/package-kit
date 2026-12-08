@@ -1,10 +1,10 @@
-# Reusable: the repository's gate, `bun run verify`, as the pre-push hook runs it:
-# with --release for main and for a pull request into main, without it elsewhere
-# (dev, branches, a manual run on either), where `## Unreleased` may hold
-# entries. verify leases `slots` (default all: the whole runner) through
-# slotfather, so it never runs beside another repository's heavy job and its
-# memory budget is the runner's. Callers keep their workflow at
-# .github/workflows/check.yml, which `package-kit publish` waits for:
+# Reusable: the repository's gate, `bun run verify`, with --release for main
+# and for a pull request into main, without it elsewhere (dev, branches, a manual
+# run on either), where `## Unreleased` may hold entries. On runners with
+# slotfather on PATH, the step leases `slots` (default all: the whole runner)
+# directly via `slotfather run`, so it never runs beside another repository's
+# heavy job. Callers keep their workflow at .github/workflows/check.yml, which
+# `package-kit publish` waits for:
 #
 #   jobs:
 #     check:
@@ -64,7 +64,7 @@ jobs:
       # token, here and in the packed-consumer check's install.
       GITHUB_TOKEN: ${{ github.token }}
       PACKAGE_KIT_SLOT_WAIT: ${{ inputs.slot-wait }}
-      PACKAGE_KIT_VERIFY_SLOTS: ${{ inputs.slots }}
+      SLOTS: ${{ inputs.slots }}
     steps:
       - name: Refuse a self-hosted runner in a public repository
         if: ${{ github.event.repository.visibility == 'public' && contains(inputs.runner, 'self-hosted') }}
@@ -83,7 +83,15 @@ jobs:
       - if: inputs.verified-url == ''
         uses: maxvyshniakov/package-kit/actions/setup-bun@v1.3.0
       - if: inputs.verified-url == ''
-        run: bun run verify -- $RELEASE_ARGS $VERIFY_ARGS
+        run: |
+          if [ -z "${SLOTFATHER_LEASE:-}" ] && command -v slotfather >/dev/null 2>&1; then
+            WAIT_ARGS=()
+            if [ "${PACKAGE_KIT_SLOT_WAIT:-0}" -gt 0 ] 2>/dev/null; then
+              WAIT_ARGS=(--wait "$PACKAGE_KIT_SLOT_WAIT")
+            fi
+            exec slotfather run -n "$SLOTS" "${WAIT_ARGS[@]}" -- sh -c 'bun run verify -- $RELEASE_ARGS $VERIFY_ARGS'
+          fi
+          exec sh -c 'bun run verify -- $RELEASE_ARGS $VERIFY_ARGS'
         env:
           RELEASE_ARGS: ${{ (github.ref == 'refs/heads/main' || github.base_ref == 'main') && '--release' || '' }}
           VERIFY_ARGS: ${{ inputs.args }}

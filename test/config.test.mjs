@@ -72,12 +72,21 @@ test("a repository with only the pre-rename repo-kit.config.mjs fails with what 
   }
 });
 
-test("a pre-rename REPO_KIT_* variable is named with its PACKAGE_KIT_* replacement, and Lanefather's slot_env for slot variables", () => {
+test("a pre-rename REPO_KIT_* variable is named with its PACKAGE_KIT_* replacement", () => {
   assert.deepEqual(legacyEnvironmentWarnings({ PATH: "/bin", PACKAGE_KIT_SLOT_WAIT: "5" }), []);
   assert.deepEqual(legacyEnvironmentWarnings({ REPO_KIT_SLOT_LABEL: "lane", REPO_KIT_FORCE: "1" }), [
     "package-kit: REPO_KIT_FORCE is ignored since the rename from repo-kit; set PACKAGE_KIT_FORCE",
-    'package-kit: REPO_KIT_SLOT_LABEL is ignored since the rename from repo-kit; set PACKAGE_KIT_SLOT_LABEL; in .lanefather.toml set slot_env = "PACKAGE_KIT_SLOT"',
+    "package-kit: REPO_KIT_SLOT_LABEL is ignored since the rename from repo-kit; set PACKAGE_KIT_SLOT_LABEL",
   ]);
+});
+
+test("release.slots and release.browser are validated", () => {
+  assert.deepEqual(configIssues({ release: { slots: 2, browser: true } }), []);
+  assert.deepEqual(configIssues({ release: { slots: 1, browser: ["bun", "run", "e2e"] } }), []);
+  assert.match(configIssues({ release: { slots: 0 } })[0], /release\.slots must be a positive integer/);
+  assert.match(configIssues({ release: { slots: 1.5 } })[0], /release\.slots must be a positive integer/);
+  assert.match(configIssues({ release: { browser: [] } })[0], /release\.browser must be a boolean or a non-empty command array/);
+  assert.match(configIssues({ release: { browser: "yes" } })[0], /release\.browser must be a boolean or a non-empty command array/);
 });
 
 test("empty or undefined sections pass validation", () => {

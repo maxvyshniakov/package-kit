@@ -29,8 +29,8 @@ The package scripts stay concise:
 {
   "scripts": {
     "prepare": "package-kit hooks install",
-    "verify": "lanefather verify",
-    "verify:browser": "lanefather verify --suites browser",
+    "verify": "node scripts/verify.mjs",
+    "verify:browser": "node scripts/verify.mjs --browser",
     "check:kit": "package-kit check",
     "check:changelogs": "package-kit check-changelogs",
     "check:consumer": "package-kit packed-consumer",
@@ -446,7 +446,7 @@ bun run release:publish
    `gpu_compositing: disabled_software`; on a Mac the same Chromium reports `enabled` (Metal) without the switch.
    `PACKAGE_KIT_CHROMIUM_SWITCHES` names the switches for a runner that starts a browser of its own;
 4. `bun run verify -- --release`;
-5. the browser verification leg (`bun run verify:browser -- --release` for kit/Lanefather scripts, `lanefather verify --suites browser --release` when `.lanefather.toml` declares `suite = "browser"`, or `release.browser` in `package-kit.config.mjs`). The gate fails if that starts no
+5. the browser verification leg (`bun run verify:browser` — with `-- --release` for kit/script verify wrappers — or `release.browser` in `package-kit.config.mjs`). The gate fails if that starts no
    Chromium through the mirror, and fails if the commit declares browser checks but has no Playwright.
 
 On a pass it records the commit status `Library checks (local, darwin-arm64)` (the gate's `<os>-<arch>`, in Node's
@@ -578,9 +578,7 @@ repositories needs it, when the lockfile contains those packages:
 
 - **Locally:** `export GITHUB_TOKEN=$(gh auth token)`. The token needs `read:packages` to install and `write:packages`
   to publish (`gh auth refresh -s write:packages`).
-- **pre-push hook:** installs in a temporary worktree. When `GITHUB_TOKEN` is unset, it uses `gh auth token`. Without
-  either it warns, and a failed install names the fix.
-- **publish** and **release-gate:** also fall back to `gh auth token`. The release gate's commit status needs `repo`
+- **publish** and **release-gate:** fall back to `gh auth token` when `GITHUB_TOKEN` is unset. The release gate's commit status needs `repo`
   scope (`gh` grants it by default).
 - **CI:** the workflow token. The caller grants `packages: read`, and the package's Actions access lists the repository
   (Package settings → Manage Actions access).
@@ -643,7 +641,8 @@ Every heavy step of these workflows runs under a slotfather lease where the runn
 browser build and checks, the Storybook builds and `storybook:prepare-deploy`, and the release command. What runs
 outside one is light: checkout, `bun install`, the cached Playwright browser and the Cloudflare upload.
 `slots` defaults to `all`, the whole runner, so no heavy job runs beside another and each gets the runner's memory; a job waits
-for the lease instead. `verify.yml` passes `slots` to verify as `PACKAGE_KIT_VERIFY_SLOTS`.
+for the lease instead. `verify.yml` leases `bun run verify` directly via `slotfather run -n "$SLOTS"` when `slotfather`
+is on `PATH`.
 
 `browser.yml` builds once and runs its checks one after another in one job via `actions/browser-checks`: every check runs,
 after a failed one too, and the job fails naming the failed ones. Under a lease of the whole runner a job per check

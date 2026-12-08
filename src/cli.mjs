@@ -35,7 +35,7 @@ export const REMOVED_COMMANDS = {
   "file-budget": "package-kit file-budget was removed: use a project script or repository linter instead.",
   serve: "package-kit serve was removed: use a general HTTP server or project script instead.",
   verify: "package-kit verify was removed in 2.0.0: declare [[checks.steps]] in .lanefather.toml and run lanefather verify (or a project verify script).",
-  "pre-push": "package-kit pre-push was removed in 2.0.0: run lanefather hooks sync so Lanefather manages .githooks/pre-push.",
+  "pre-push": "package-kit pre-push was removed in 2.0.0: run lanefather hooks sync --force so Lanefather manages .githooks/pre-push.",
   heavy: "package-kit heavy was removed in 2.0.0: run slotfather run -n <slots> -- <command> directly.",
   checks: "package-kit checks was removed in 2.0.0: browser.yml runs its checks via actions/browser-checks directly.",
   "verified-tree": "package-kit verified-tree was removed in 2.0.0: use the reusable verified-tree.yml workflow or actions/verified-tree action directly.",

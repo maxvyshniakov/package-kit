@@ -83,18 +83,30 @@ test("withCommitWorktree checks out an exact commit and always cleans up for syn
   }
 });
 
-test("verifyCommands resolves release and browser commands for modern, Lanefather, historical, and custom commits", async () => {
+test("verifyCommands resolves release and browser commands for modern, Lanefather, historical, broken, and custom commits", async () => {
   const modern = tempRepository({
+    "package.json": { scripts: { verify: "node scripts/verify.mjs" } },
+    "package-kit.config.mjs": "export default { release: { browser: true } };\n",
+  });
+  const lanefatherScripts = tempRepository({
+    "package.json": { scripts: { verify: "lanefather verify", "verify:browser": "lanefather verify --suites browser" } },
+    "package-kit.config.mjs": "export default {};\n",
+  });
+  const lanefatherReleaseBrowser = tempRepository({
     "package.json": { scripts: { verify: "lanefather verify" } },
     "package-kit.config.mjs": "export default { release: { browser: true } };\n",
   });
   const lanefatherOnly = tempRepository({
     "package.json": { scripts: {} },
-    ".lanefather.toml": "[[checks.steps]]\nname = \"unit\"\ncommand = [\"bun\", \"test\"]\n[[checks.steps]]\nname = \"e2e\"\nsuite = \"browser\"\ncommand = [\"bun\", \"run\", \"e2e\"]\n",
+    ".lanefather.toml": "[[checks.steps]]\nname = \"unit\"\ncommand = [\"bun\", \"test\"]\n",
   });
   const legacyV1 = tempRepository({
     "package.json": { scripts: { verify: "package-kit verify" } },
     "package-kit.config.mjs": "export default { verify: { steps: () => [], browser: () => [] } };\n",
+  });
+  const brokenConfig = tempRepository({
+    "package.json": { scripts: { verify: "node scripts/verify.mjs" } },
+    "package-kit.config.mjs": "throw new Error('broken commit config');\n",
   });
   const historical = tempRepository({
     "package.json": { scripts: { verify: "node scripts/verify.mjs", "verify:browser": "node scripts/verify.mjs --browser" } },
@@ -104,21 +116,32 @@ test("verifyCommands resolves release and browser commands for modern, Lanefathe
     "scripts/verify.mjs": "",
   });
   const customBrowser = tempRepository({
-    "package.json": { scripts: { verify: "lanefather verify", "verify:browser": "playwright test && echo done" } },
+    "package.json": { scripts: { verify: "node scripts/verify.mjs", "verify:browser": "playwright test && echo done" } },
   });
   try {
     assert.deepEqual(await verifyCommands(modern.root), {
       release: ["bun", ["run", "verify", "--", "--release"]],
       browser: ["bun", ["run", "verify", "--", "--browser", "--release"]],
     });
+    // lanefather verify does not accept --release (F1).
+    assert.deepEqual(await verifyCommands(lanefatherScripts.root), {
+      release: ["bun", ["run", "verify"]],
+      browser: ["bun", ["run", "verify:browser"]],
+    });
+    assert.deepEqual(await verifyCommands(lanefatherReleaseBrowser.root), {
+      release: ["bun", ["run", "verify"]],
+      browser: ["lanefather", ["verify", "--suites", "browser"]],
+    });
     assert.deepEqual(await verifyCommands(lanefatherOnly.root), {
-      release: ["lanefather", ["verify", "--release"]],
-      browser: ["lanefather", ["verify", "--suites", "browser", "--release"]],
+      release: ["lanefather", ["verify"]],
+      browser: undefined,
     });
     assert.deepEqual(await verifyCommands(legacyV1.root), {
       release: ["bun", ["run", "verify", "--", "--release"]],
       browser: ["bun", ["run", "verify", "--", "--browser", "--release"]],
     });
+    // Broken commit config fails loudly rather than silently dropping the browser leg (F3).
+    await assert.rejects(() => verifyCommands(brokenConfig.root), /failed to load package-kit\.config\.mjs in commit worktree: broken commit config/);
     assert.deepEqual(await verifyCommands(historical.root), {
       release: ["bun", ["run", "verify", "--", "--release"]],
       browser: ["bun", ["run", "verify:browser", "--", "--release"]],
@@ -133,7 +156,7 @@ test("verifyCommands resolves release and browser commands for modern, Lanefathe
     });
     assert.deepEqual(verifyCommand(legacyScript.root, false), ["node", ["scripts/verify.mjs"]]);
   } finally {
-    for (const repo of [modern, lanefatherOnly, legacyV1, historical, customBrowser, legacyScript]) repo.cleanup();
+    for (const repo of [modern, lanefatherScripts, lanefatherReleaseBrowser, lanefatherOnly, legacyV1, brokenConfig, historical, customBrowser, legacyScript]) repo.cleanup();
   }
 });
 

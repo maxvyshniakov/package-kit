@@ -154,7 +154,7 @@ function gateFixture({ verifyExit = "0", browserExit, browser = false, historica
   const baseFiles = historical ? {
     "package.json": { name: "@maxvyshniakov/example", version: "0.2.0", scripts: { verify: "node scripts/verify.mjs", "verify:browser": "node scripts/verify.mjs --browser" } },
   } : {
-    "package.json": { name: "@maxvyshniakov/example", version: "0.2.0", scripts: { verify: "lanefather verify" } },
+    "package.json": { name: "@maxvyshniakov/example", version: "0.2.0", scripts: { verify: "node scripts/verify.mjs" } },
     "package-kit.config.mjs": browser
       ? "export default { release: { browser: true } };\n"
       : "export default {};\n",
@@ -317,7 +317,7 @@ test("browser checks run against Chromium with software compositing, and must st
     // A commit with verify.browser and no Playwright cannot run them as CI did.
     const none = await fixture.gate(["--no-attest"]);
     assert.equal(none.result, 1, none.output);
-    assert.match(none.output, /verify\.browser is configured, but this commit has no Playwright/);
+    assert.match(none.output, /browser checks are configured, but this commit has no Playwright/);
     fixture.ran();
     let launches = 0;
     const softwareChromium = async () => ({ env: { PLAYWRIGHT_BROWSERS_PATH: "/mirror" }, summary: "gpu_compositing disabled_software", launches: () => launches, cleanup: () => {} });
@@ -479,6 +479,11 @@ test("parseFailedSteps and classifyRetryOutcome classify flaky-under-load, regre
     "  FAIL browser checks 2/3 (5.0s)",
   ].join("\n");
   assert.deepEqual(parseFailedSteps(output), ["browser checks 1/3", "browser checks 2/3"]);
+  // scripts/verify.mjs and lanefather verify output formats are also parsed (F4).
+  assert.deepEqual(
+    parseFailedSteps("verify: FAIL tests (10.2s, exit 1)\n[FAIL] browser-checks (4.2s)\n[FAIL] lint\n"),
+    ["tests", "browser-checks", "lint"],
+  );
 
   const previous = { passed: false, failedLeg: "verify --browser", failedSteps: ["browser checks 1/3"] };
   assert.equal(classifyRetryOutcome({ previous, passed: true }).verdict, "flaky-under-load");

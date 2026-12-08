@@ -109,7 +109,7 @@ Add scripts to your project's `package.json`:
 {
   "scripts": {
     "prepare": "package-kit hooks install",
-    "verify": "lanefather verify",
+    "verify": "node scripts/verify.mjs",
     "check:kit": "package-kit check",
     "check:changelogs": "package-kit check-changelogs",
     "check:consumer": "package-kit packed-consumer",
@@ -129,9 +129,10 @@ export default {
 };
 ```
 
-Declare verification steps in `.lanefather.toml` (`[[checks.steps]]`) and run `lanefather hooks sync` for `pre-push`
-and `reference-transaction`. Package-Kit rejects any unknown or removed key in `package-kit.config.mjs` with its path
-and nearest known key (`unknown key release.slot; did you mean release.slots?`).
+Declare local verification steps in `.lanefather.toml` (`[[checks.steps]]`) and run `lanefather hooks sync` for `pre-push`
+and `reference-transaction`; keep `"verify"` in `package.json` as a self-contained project script (supporting `--release`
+for `main` / `release-gate`) so GitHub-hosted CI runners work without `lanefather`. Package-Kit rejects any unknown or
+removed key in `package-kit.config.mjs` with its path and nearest known key (`unknown key release.slot; did you mean release.slots?`).
 
 [Configuration and workspace examples](docs/reference.md#package-kitconfigmjs) ·
 [Oracle and property tests](docs/reference.md#oracle-and-property-tests)
@@ -252,8 +253,8 @@ and downstream adoption have their own checks and permissions.
 
 ## Developing
 
-`bun run test` runs the tool's tests. `bun run verify` is its full gate; the pre-push hook runs it on the outgoing
-commit, so do not duplicate it immediately before pushing. See [verification](docs/agents/checks.md) and
+`bun run test` runs the tool's tests. `bun run verify` (`scripts/verify.mjs`) is its CI/local gate; the Lanefather-managed
+pre-push hook runs `.lanefather.toml`'s steps on the outgoing commit, so do not duplicate it immediately before pushing. See [verification](docs/agents/checks.md) and
 [repository publishing](docs/agents/publishing.md). The code uses Node's standard library without runtime dependencies;
 optional browser functionality uses the consumer's Playwright installation.
 

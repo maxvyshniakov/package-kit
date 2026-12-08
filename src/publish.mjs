@@ -412,8 +412,8 @@ export async function runPublish(config, { resume = false, fetch: fetcher = glob
   // jobs; waiting for that run to finish would never end. Under either gate the
   // calling workflow's own jobs gate it (Data Grid's automated catalog release).
   // publish.checks: false is for a repository whose checks cannot run yet (no
-  // runner); under gate ci its pre-push gate is then the only gate, and publish
-  // says so.
+  // runner); under gate ci the local hook/verify gate is then the only gate,
+  // and publish says so.
   const plan = action === "publish" ? publishGatePlan({ gate, checks: workflow, inActions: Boolean(env.GITHUB_ACTIONS) }) : "none";
   if (plan === "attestation") {
     const attestation = await readAttestation(repositoryOf(git("remote", "get-url", "origin")), head, token, fetcher);
@@ -422,7 +422,7 @@ export async function runPublish(config, { resume = false, fetch: fetcher = glob
   } else if (plan === "actions" && gate === "local") {
     console.log(`Inside GitHub Actions: the calling workflow's jobs gate ${head.slice(0, 7)}; release.gate "local" applies to publications from a machine.`);
   } else if (plan === "unchecked") {
-    console.warn(`publish.checks is false: publishing ${head.slice(0, 7)} without waiting for a checks workflow; the pre-push gate was the only gate.`);
+    console.warn(`publish.checks is false: publishing ${head.slice(0, 7)} without waiting for a checks workflow; local verification was the only gate.`);
   } else if (plan === "workflow") {
     const checks = await waitForChecks(github, workflow, head);
     if (checks.state !== "passed") {

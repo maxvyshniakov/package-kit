@@ -111,6 +111,11 @@ jobs:
               console.log(`Current @maxvyshniakov/package-kit ${currentMatch[1]} is already >= ${version}; skipping downgrade/no-op.`);
               process.exit(0);
             }
+            const curMajor = currentMatch[1].split(".")[0];
+            const newMajor = version.split(".")[0];
+            if (process.env.GITHUB_OUTPUT) {
+              fs.appendFileSync(process.env.GITHUB_OUTPUT, `major_bump=${curMajor !== newMajor}\n`);
+            }
             const nextManifest = manifest.replaceAll(
               /"@maxvyshniakov\/package-kit"\s*:\s*"([~^]?)\d+\.\d+\.\d+"/g,
               `"@maxvyshniakov/package-kit": "$1${version}"`,
@@ -133,6 +138,8 @@ jobs:
       - name: Install dependencies
         run: bun install
       - name: Sync managed hooks
+        id: hooks
+        continue-on-error: true
         run: |
           if [ -d .githooks ] && grep -rq "Managed by @maxvyshniakov/package-kit" .githooks && [ -x node_modules/.bin/package-kit ]; then
             node_modules/.bin/package-kit hooks sync
@@ -171,18 +178,22 @@ jobs:
           TARGET_VERSION: ${{ steps.version.outputs.value }}
           TARGET_BRANCH: ${{ inputs.branch }}
           VERIFY_OUTCOME: ${{ steps.verify.outcome }}
+          HOOKS_OUTCOME: ${{ steps.hooks.outcome }}
+          MAJOR_BUMP: ${{ steps.bump.outputs.major_bump }}
           PUSH_TOKEN: ${{ secrets.token || github.token }}
           GH_TOKEN: ${{ secrets.token || github.token }}
           RUN_ID: ${{ github.run_id }}
         run: |
           AUTH_HEADER="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$PUSH_TOKEN" | base64 | tr -d '\n')"
           PUSHED=false
-          if [ "$VERIFY_OUTCOME" = "success" ]; then
+          if [ "$VERIFY_OUTCOME" = "success" ] && [ "$HOOKS_OUTCOME" = "success" ] && [ "$MAJOR_BUMP" != "true" ]; then
             if git -c "http.https://github.com/.extraheader=$AUTH_HEADER" push --no-verify origin "HEAD:refs/heads/$TARGET_BRANCH"; then
               PUSHED=true
             else
               echo "::warning::Direct push to $TARGET_BRANCH was rejected (branch moved during verify); opening fallback PR."
             fi
+          elif [ "$MAJOR_BUMP" = "true" ]; then
+            echo "Major version bump to v$TARGET_VERSION detected; opening PR for review instead of direct push."
           fi
           if [ "$PUSHED" != "true" ]; then
             PR_BRANCH="chore/update-package-kit-v$TARGET_VERSION-$RUN_ID"

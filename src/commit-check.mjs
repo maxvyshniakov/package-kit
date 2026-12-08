@@ -53,16 +53,23 @@ function readPackageScripts(worktree) {
 }
 
 const LANEFATHER_STEPS_RE = /^\s*\[\[checks\.steps\]\]\s*(?:#.*)?$/m;
-const LANEFATHER_BROWSER_SUITE_RE = /^\s*suite\s*=\s*["']browser["']\s*(?:#.*)?$/m;
 
 function readLanefatherToml(worktree) {
   const file = path.join(worktree, ".lanefather.toml");
   return fs.existsSync(file) ? fs.readFileSync(file, "utf8") : "";
 }
 
+function isLanefatherVerifyScript(script) {
+  return typeof script === "string" && /\blanefather\s+verify\b/.test(script);
+}
+
 function verifyFromScripts(worktree, scripts, release) {
-  if (scripts.verify) return ["bun", ["run", "verify", ...(release ? ["--", "--release"] : [])]];
-  if (LANEFATHER_STEPS_RE.test(readLanefatherToml(worktree))) return ["lanefather", ["verify", ...(release ? ["--release"] : [])]];
+  if (scripts.verify) {
+    // lanefather verify does not accept --release; forward it only to release-aware verify scripts.
+    const passRelease = release && !isLanefatherVerifyScript(scripts.verify);
+    return ["bun", ["run", "verify", ...(passRelease ? ["--", "--release"] : [])]];
+  }
+  if (LANEFATHER_STEPS_RE.test(readLanefatherToml(worktree))) return ["lanefather", ["verify"]];
   if (fs.existsSync(path.join(worktree, "scripts/verify.mjs"))) return ["node", ["scripts/verify.mjs", ...(release ? ["--release"] : [])]];
   return undefined;
 }
@@ -75,7 +82,7 @@ export function verifyCommand(worktree, release = false) {
 function acceptsReleaseFlag(script) {
   return typeof script === "string"
     && !/(?:&&|\|\||;)/.test(script)
-    && /\b(?:package-kit|repo-kit|lanefather)\s+verify\b|\bscripts\/verify\.mjs\b/.test(script);
+    && /\b(?:package-kit|repo-kit)\s+verify\b|\bscripts\/verify\.mjs\b/.test(script);
 }
 
 async function readRawCommitConfig(worktree) {
@@ -83,33 +90,33 @@ async function readRawCommitConfig(worktree) {
   if (!fs.existsSync(file)) return null;
   try {
     return (await import(pathToFileURL(file).href)).default ?? {};
-  } catch {
-    return null;
+  } catch (error) {
+    throw new Error(`failed to load ${CONFIG_FILE} in commit worktree: ${error?.message ?? error}`, { cause: error });
   }
 }
 
 /**
  * The commands that verify a checked-out commit: `{ release, browser }` as
  * `[file, args]`, `browser` undefined when it declares no browser checks.
- * Supports modern `.lanefather.toml` / `package.json` scripts, `release.browser`
+ * Supports modern `package.json` scripts, `.lanefather.toml`, `release.browser`
  * in `package-kit.config.mjs`, and historical 1.x commits with `verify.browser`.
  */
-export async function verifyCommands(worktree, { releaseBrowser } = {}) {
+export async function verifyCommands(worktree) {
   const scripts = readPackageScripts(worktree);
-  const lanefather = readLanefatherToml(worktree);
   const commitConfig = await readRawCommitConfig(worktree);
-  const configuredBrowser = commitConfig?.release?.browser ?? releaseBrowser;
+  const configuredBrowser = commitConfig?.release?.browser;
   const legacyConfigBrowser = Boolean(commitConfig?.verify?.browser);
   let browser;
   if (Array.isArray(configuredBrowser) && configuredBrowser.length >= 1) {
     browser = [configuredBrowser[0], configuredBrowser.slice(1)];
   } else if (scripts["verify:browser"]) {
-    const appendRelease = legacyConfigBrowser || configuredBrowser === true || acceptsReleaseFlag(scripts["verify:browser"]);
+    const appendRelease = !isLanefatherVerifyScript(scripts["verify:browser"])
+      && (legacyConfigBrowser || acceptsReleaseFlag(scripts["verify:browser"]));
     browser = ["bun", ["run", "verify:browser", ...(appendRelease ? ["--", "--release"] : [])]];
-  } else if (LANEFATHER_STEPS_RE.test(lanefather) && LANEFATHER_BROWSER_SUITE_RE.test(lanefather)) {
-    browser = ["lanefather", ["verify", "--suites", "browser", "--release"]];
   } else if (legacyConfigBrowser || configuredBrowser === true) {
-    browser = ["bun", ["run", "verify", "--", "--browser", "--release"]];
+    browser = isLanefatherVerifyScript(scripts.verify)
+      ? ["lanefather", ["verify", "--suites", "browser"]]
+      : ["bun", ["run", "verify", "--", "--browser", "--release"]];
   }
   return { release: verifyFromScripts(worktree, scripts, true), browser };
 }
