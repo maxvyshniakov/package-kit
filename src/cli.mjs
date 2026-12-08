@@ -22,7 +22,7 @@ const USAGE = `Usage: package-kit <command>
                                    each commit changing changelog.paths adds an Unreleased line or says "Changelog: none"
   commit-msg <message file>        the commit-msg hook: the same check on the commit being made
   release [<package>:]<level> [--date=YYYY-MM-DD]
-  release-gate [<ref>] [--rerun] [--no-attest]
+  release-gate [<ref>] [--rerun | --rerun-failed] [--no-attest]
                                    the local release gate on a commit (default HEAD); records its commit status
   release-gate --mode              print release.gate: local or ci
   ci-gate                          in a workflow: whether a job that needs the checks runs (PACKAGE_KIT_NEEDS)

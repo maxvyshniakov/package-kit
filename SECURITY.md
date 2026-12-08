@@ -27,4 +27,4 @@ repository they refuse a `runner` containing `self-hosted`. That guard covers th
 workflow files, so in a public repository it can target any runner registered to that repository. Keep public pull
 request checks on GitHub-hosted runners, register no self-hosted runner on a public repository (or require approval
 for every outside contributor's workflow runs), and never check out pull-request code in a `pull_request_target`
-workflow. The verification and browser jobs hold only `contents: read` and `packages: read`.
+workflow. The verification and browser jobs hold only `contents: read` and `packages: read`. `update-package-kit.yml` checks out with `persist-credentials: false`, accepts only an exact `x.y.z` `version` (refusing downgrades), uses its write token only when pushing or opening a fallback pull request, and `release-npm.yml`'s optional `notify` job dispatches only to repositories explicitly listed in `vars.PACKAGE_KIT_CONSUMERS` using `secrets.DISPATCH_TOKEN`.
