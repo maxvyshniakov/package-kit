@@ -19,10 +19,8 @@
     "./plan": "./src/plan.mjs",
     "./publish": "./src/publish.mjs",
     "./release": "./src/release.mjs",
-    "./serve": "./src/serve.mjs",
     "./shoot": "./src/shoot.mjs",
     "./test-hygiene": "./src/test-hygiene.mjs",
-    "./friction-contract.json": "./friction-contract.json",
     "./package.json": "./package.json",
     "./safari-background": "./src/safari-background/index.mjs"
   },
@@ -30,7 +28,6 @@
     "bin",
     "src",
     "hooks",
-    "friction-contract.json",
     "README.md",
     "docs/reference.md",
     "CHANGELOG.md",

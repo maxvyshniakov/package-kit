@@ -239,11 +239,9 @@ export default {
 | `heavy <slots\|all> <command...>` | Runs a command under `slotfather run -n <slots>` when slotfather is on PATH and no lease is held; otherwise directly. |
 | `packed-consumer [--keep]` | Packs (or, from `publish`, takes the archive it is about to upload), installs into a temporary consumer, imports every entrypoint in plain Node, type-checks under `nodenext` without `skipLibCheck`, then runs the probes. Optional peers are not installed. |
 | `shoot <story id filter...> [<url>\|--url=] [--theme=] [--width=] [--browser=] [--out=] [--viewport]` | [Story screenshots](#story-screenshots) from a running Storybook, under a lease of `shoot.slots`. |
-| `serve <dir> [--port N] [--host 127.0.0.1]` | Dependency-free HTTP/1.1 Keep-Alive [static preview server](#static-preview-server) (`@maxvyshniakov/package-kit/serve`): high socket backlog (`2048`), `Cache-Control: no-cache` for `.html` and `.json`, `public, max-age=31536000, immutable` for hashed `/assets/*`, path-traversal guard (`403`) and clean MIME types. Use instead of `python3 -m http.server`. |
 | `test-hygiene [--init\|--update] [--base REF] [--warn-lowered]` | [Shrink-only test rules](#test-hygiene): fixed sleeps, timing assertions outside the perf suite, and opt-in UI, CSS/DOM, browser-sleep, console-spy and browser-mock rules. Runs without `package-kit.config.mjs` too. |
 | `verified-tree` | In a workflow: links each `PACKAGE_KIT_PLANS` plan to a passed result of the same tree ([skipping a verified tree](#skipping-a-verified-tree)). |
-| `friction <log\|report\|export>` | Deprecated, moving to Mastack's `friction`; prints a deprecation line on stderr. The local [friction journal](#friction-journal): writes an event, ranks the journal, writes a redacted bundle to share. Needs no `package-kit.config.mjs`. |
-| `tls`, `adopt`, `rust` | Removed in 0.10.0: each exits 1 and says what to use instead. |
+| `tls`, `adopt`, `rust`, `friction`, `file-budget`, `serve` | Removed: each exits 1 and says what to use instead. |
 
 ## Test hygiene
 
@@ -307,74 +305,6 @@ Nothing runs until a repository adds the step, so a release of the kit turns no 
   root in `tools/check.py`, or a CI step. Measured: 23 fixed sleeps and 9 timing assertions in 85 test files,
   among them godfather's four `assertLess(time.monotonic() - started, ...)`.
 - A scan of a few hundred test files takes 0.1–0.5 s.
-
-## Friction journal
-
-Moments an agent misread or misused a package, one JSON line each, so a retro
-starts from counts instead of transcripts. Producers: `package-kit friction log`
-(by hand, or by an agent when the package's skill says so), Sid-Kit's
-`sid-kit-lint` (findings beyond the baseline), and optional Claude Code hooks and
-transcript scanners (mastack). Everything stays on the machine.
-
-- File: `FRICTION_JOURNAL`, else `$XDG_STATE_HOME/friction/events.jsonl`, else
-  `~/.local/state/friction/events.jsonl` (directory 0700, file 0600).
-  `FRICTION_JOURNAL=off` turns every writer off; `--journal FILE` reads or
-  writes another file. Each event is one `write` with `O_APPEND`, so concurrent
-  writers keep lines whole.
-- Schema version 1 (`v: 1`). Readers skip lines of other versions and count
-  them; unknown extra fields are kept and ignored. Renaming or retyping a field
-  is version 2.
-- The format's source is [`friction-contract.json`](../friction-contract.json),
-  shipped in the package (`@maxvyshniakov/package-kit/friction-contract.json`): the
-  schema (fields, kinds, limits, validation order and line encoding), how an
-  event is built and written (schema order, a long detail cut, an invalid
-  event refused with an error), the fingerprint rule (`fingerprint(...parts)`: the first 16 hex
-  digits of SHA-256 over the parts joined by NUL) and the export redaction rules,
-  plus golden cases: build (fields, working directory, environment and time to the
-  exact line), write (an event as given to its line or refusal), validate (line
-  to its problems, including the edge times `Date.parse` takes), fingerprint and
-  redact. The table
-  below summarises it. A change to its `schema` part needs a new `schema.version`
-  and new cases; package-kit's tests run every case and hold a hash of the schema
-  part per version.
-- A writer in another language (Mastack's Python hook) keeps a pinned copy with
-  its SHA-256, changed only by copying the file and updating the hash, as package-kit
-  pins Lanefather's `hooks/reference-transaction`, and runs every writer case
-  (build, write, validate, fingerprint) against itself.
-
-| Field | Required | Meaning |
-|---|---|---|
-| `v` | yes | `1` |
-| `ts` | yes | ISO 8601 UTC time of the moment |
-| `project` | yes | consuming repository (a linked worktree names its main repository) |
-| `package` | yes | npm name of the package the friction is about |
-| `kind` | yes | `lint-finding`, `selector-reach-in`, `type-error`, `owner-correction`, `misuse`, `vendored-patch`, `review-finding`, `note` |
-| `component` | | the export involved, e.g. `Button` |
-| `rule` | | lint rule, TypeScript code (`TS2322`) or review category |
-| `detail` | | local text, at most 500 characters; never exported as written |
-| `session` | | agent session id: `FRICTION_SESSION`, `CLAUDE_CODE_SESSION_ID` or `CODEX_SESSION_ID` |
-| `source` | yes | the writer (`repo-kit`, `sid-kit-lint`, `mastack-hook`, ...) |
-| `why` | | why a hook or scanner flagged it |
-| `file` | | path relative to the project, or to the package for a vendored copy |
-| `fingerprint` | | stable key of the underlying fact, so repeats count apart from distinct facts |
-
-```sh
-package-kit friction log --package @scope/kit --kind owner-correction --component Item \
-  --detail "Item clamps its description; full text goes in ItemBody"
-package-kit friction report --since 30d            # kinds, packages, top components, rules and triples
-package-kit friction report --package @scope/kit --json
-package-kit friction export --since 30d --out friction.json
-```
-
-`report` counts events, distinct facts (fingerprints), sessions and projects per
-row. `export` writes the bundle a person reads and sends: package, component,
-rule and kind with those counts and a template paraphrase ("TS2322 type error on
-Button"), and the period as two dates. It leaves out projects, sessions, files,
-times and every `detail`; a component or rule that is not an identifier becomes
-`(other)`, an event whose package is not an npm name is dropped. `--notes` adds
-up to three notes per row from corrections, misuse, review findings and notes,
-redacted to at most 12 words with code, paths, URLs, addresses and long numbers
-removed. Nothing is uploaded.
 
 ## Changelog entries
 
@@ -452,7 +382,7 @@ Package-Kit does not orchestrate parallel work; the maintainer's agents follow t
 [Lanefather](https://github.com/maxvyshniakov/fathers/tree/main/lanefather) supplies lanes, path claims, integration, independent
 review, protected-branch promotion, and generic declarative verification (`[[checks.steps]]`, `lanefather verify`,
 `lanefather hooks sync`) for all repositories. Non-package repositories do not need `@maxvyshniakov/package-kit`.
-Package-Kit supplies JS/TS package release/publish, changelog, packed-consumer, Storybook/shoot, file-budget,
+Package-Kit supplies JS/TS package release/publish, changelog, packed-consumer, Storybook/shoot,
 test-hygiene, and reusable CI workflow commands (plus the legacy `package-kit-lane` adapter for libraries that keep
 verification in `package-kit.config.mjs`). Slotfather leases the machine while those commands execute; an active lane
 itself holds no machine slots.
@@ -600,27 +530,6 @@ lock and page bridge after adopting this release, instead of maintaining copied 
 
 The module is exported as `@maxvyshniakov/package-kit/shoot` (`parseShootArgs`, `launchBrowser`, `shootStories`) for a
 check that needs the same engines.
-
-## Static preview server
-
-```sh
-package-kit serve apps/storybook/storybook-static --port 6020 --host 127.0.0.1
-```
-
-`package-kit serve <dir> [--port N] [--host 127.0.0.1]` runs a dependency-free Node HTTP/1.1 Keep-Alive static preview
-server (defaults: `--port 6010 --host 127.0.0.1`, backlog `2048`, `keepAliveTimeout` 65 s). Use it instead of
-`python3 -m http.server` for Storybook static builds and local previews:
-
-- `python3 -m http.server` speaks HTTP/1.0 without Keep-Alive, listens with a 5-connection socket backlog, and sets
-  no `Cache-Control` headers. Behind an HTTP/2 reverse proxy (`tailscale serve`), Safari's cold first load fires
-  ~45 concurrent ES module requests (`assets/*.js`), resetting sockets (`502` / `Importing a module script failed.`)
-  and serving stale `iframe.html` across rebuilds.
-- `package-kit serve` keeps HTTP/1.1 connections alive with a `2048` listen backlog, supports `GET` and `HEAD`, serves
-  `Cache-Control: no-cache` on `.html` and `.json` (`iframe.html`, `index.json`) and
-  `public, max-age=31536000, immutable` on hashed `/assets/*`, rejects path traversal and escaping symlinks with
-  `403`, answers `404` on missing files, and shuts down cleanly on `SIGINT`/`SIGTERM`.
-- Exported as `@maxvyshniakov/package-kit/serve` (`startStaticServer`, `parseServeArgs`, `runServe`, `mimeTypeFor`,
-  `cacheControlFor`, `resolveStaticFile`, `MIME_TYPES`).
 
 ## Release gate
 

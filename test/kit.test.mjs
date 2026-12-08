@@ -6,6 +6,7 @@ import path from "node:path";
 import test from "node:test";
 
 import { KIT_VERSION, kitIssues, kitReferences, packageManagerIssues, workflowIssues } from "../src/check.mjs";
+import { REMOVED_COMMANDS } from "../src/cli.mjs";
 import { leasedCommand, runLeased } from "../src/slotfather.mjs";
 import { hookIssues, hookOptions, hookStatus, installHooks, managedHooks, REFERENCE_TRANSACTION_SHA256, sha256, syncHooks, usesLanefatherBuiltinVerify } from "../src/hooks.mjs";
 import { bunTooOld, BUN_VERSION, resolveToken } from "../src/token.mjs";
@@ -367,4 +368,23 @@ test('a configured lane carries named request fields and metadata into the execu
     '--priority', 'interactive', '--ticket', '42', '--meta', 'lane=feature-42', '--meta', 'phase=check',
     '--', 'node', 'check.mjs']);
   assert.throws(() => leasedCommand(1, ['node'], { slotfather: true, env: { PACKAGE_KIT_SLOT_META: '{broken' } }), /metadata/);
+});
+
+test("removed non-package commands friction, file-budget, and serve exit 1 with guidance", () => {
+  const cases = [
+    [["friction", "help"], "friction", /mastack friction/],
+    [["file-budget", "--all"], "file-budget", /project script or repository linter/],
+    [["check", "file-budget"], "file-budget", /project script or repository linter/],
+    [["serve", "."], "serve", /HTTP server or project script/],
+  ];
+  for (const [args, key, pattern] of cases) {
+    const result = spawnSync(process.execPath, [path.join(kitRoot, "src/cli.mjs"), ...args], {
+      cwd: os.tmpdir(),
+      encoding: "utf8",
+    });
+    assert.equal(result.status, 1, args.join(" "));
+    assert.equal(result.stdout, "", args.join(" "));
+    assert.equal(result.stderr, `${REMOVED_COMMANDS[key]}\n`, args.join(" "));
+    assert.match(result.stderr, pattern, args.join(" "));
+  }
 });

@@ -4,6 +4,11 @@ Versions and release rules: [README.md](README.md#versioning).
 
 ## Unreleased
 
+### Breaking
+
+- Remove the non-package commands `friction`, `file-budget` (`check file-budget`), and `serve`, along with the `@maxvyshniakov/package-kit/serve` and `@maxvyshniakov/package-kit/friction-contract.json` exports, the top-level `file-budget` helpers, and the `fileBudget` config section (#39). Each removed command exits 1 with what to use instead (`mastack friction`, a project script or repository linter, or a general HTTP server / project script).
+  No transition period: `friction` was already deprecated in 0.10.0 in favor of `mastack friction`, and `file-budget` and `serve` are repository-generic helpers outside `@maxvyshniakov/package-kit`'s package-tooling scope; consumers pin exact versions so nothing breaks until a consumer chooses to upgrade.
+
 ## 1.3.0 - 2026-12-08
 
 ### Changed

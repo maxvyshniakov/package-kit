@@ -62,10 +62,6 @@ export const CONFIG_KEYS = {
   hooks: ["managed"],
   packedConsumer: ["versionSources", "dependencies", "devDependencies", "types", "probes"],
   shoot: ["url", "storybookDir", "slots"],
-  fileBudget: [
-    "rules", "exclude", "unit", "lines", "bytes", "max", "limit", "glob", "globs", "include",
-    "allowlist", "baseline", "exemptions", "excludeLockfiles", "excludeChangelogs", "excludeBinary",
-  ],
   testHygiene: [
     "baseline", "extraBaseline", "tests", "exclude", "perfSuite",
     "browserChecks", "browserExclude", "mockAdapters", "rules", "ui",
@@ -89,6 +85,7 @@ export const REMOVED_KEYS = {
   adopt: "package-kit adopt was removed in 0.10.0; delete the adopt section",
   rust: "package-kit rust was removed in 0.10.0; delete the rust section",
   "changelog.versionSource": "pyproject.toml version sources were removed in 0.10.0; package-kit releases package.json packages only, so delete changelog.versionSource",
+  fileBudget: "package-kit file-budget was removed; delete the fileBudget section and use a project script or repository linter",
 };
 
 function editDistance(a, b) {
@@ -248,8 +245,6 @@ export function withDefaults(config) {
     // package-kit shoot: the Storybook it reads by default, the Storybook app whose
     // story files a failed index names, and the slots it leases.
     shoot: { url: "http://127.0.0.1:6010", storybookDir: "apps/storybook", slots: 1, ...config.shoot },
-    // package-kit check file-budget / package-kit file-budget: per-glob line or byte budgets and a shrink-only allowlist.
-    fileBudget: { ...config.fileBudget },
   };
 }
 

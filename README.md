@@ -46,7 +46,7 @@ the [changelog](CHANGELOG.md). Use it as is, fork it, or borrow its ideas. Issue
 
 | Tool | Question it answers |
 | --- | --- |
-| **Package-Kit** | Is this Bun/npm JavaScript or TypeScript package ready to release and publish (changelog, packed consumer, Storybook/shoot, test hygiene, file budgets, reusable CI workflows)? |
+| **Package-Kit** | Is this Bun/npm JavaScript or TypeScript package ready to release and publish (changelog, packed consumer, Storybook/shoot, test hygiene, reusable CI workflows)? |
 | [**Lanefather**](https://github.com/maxvyshniakov/fathers/tree/main/lanefather) | Who owns this task's paths, which declarative checks run (`[[checks.steps]]`, `lanefather verify`, `lanefather hooks sync`), and can its branch be integrated and promoted? |
 | [**Slotfather**](https://github.com/maxvyshniakov/fathers/tree/main/slotfather) | When may this expensive command use the shared machine, and how much capacity does it reserve? |
 
@@ -54,7 +54,7 @@ Non-package repositories (apps, backend services, or monorepos that do not publi
 `@maxvyshniakov/package-kit`: Lanefather owns generic declarative verification (`[[checks.steps]]` + `lanefather verify`)
 and managed Git hooks (`lanefather hooks sync` / `install`). Use Package-Kit for JS/TS libraries that publish packages
 or use its package-specific helpers (`release`, `publish`, `release-gate`, `check-changelog-entries`, `packed-consumer`,
-`shoot`, `file-budget`, `test-hygiene`). Add Slotfather when processes share a constrained machine; without it,
+`shoot`, `test-hygiene`). Add Slotfather when processes share a constrained machine; without it,
 Package-Kit's commands run directly. Add Lanefather when coordinating parallel branches or agents.
 A lane registration does not reserve machine capacity.
 
@@ -215,14 +215,8 @@ went through lane landing still needs separate publication reconciliation.
 | Publish that verified revision | `package-kit publish` |
 | Capture a catalog story | `package-kit shoot` |
 | Keep fixed sleeps and timing asserts out of tests, shrink-only | `package-kit test-hygiene` |
-| Record and rank agent friction with packages (deprecated: moving to Mastack) | `package-kit friction log\|report\|export` |
 
-[Full command reference](docs/reference.md#commands) · [Story screenshots](docs/reference.md#story-screenshots) · [Friction journal](docs/reference.md#friction-journal)
-
-The friction journal's format is data: [`friction-contract.json`](friction-contract.json), shipped in the package,
-holds its schema, build, write, fingerprint and redaction rules and golden cases, and is the format's source. A writer in
-another language keeps a pinned copy with its SHA-256 (as `hooks/reference-transaction` pins Lanefather's hook) and
-runs the cases against itself.
+[Full command reference](docs/reference.md#commands) · [Story screenshots](docs/reference.md#story-screenshots)
 
 ## Release gate
 

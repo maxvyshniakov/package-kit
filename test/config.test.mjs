@@ -174,13 +174,14 @@ test("an unknown key names its path, the nearest known key and the keys it could
     /^unknown key publish\.notify\[0\]\.workflw; did you mean publish\.notify\[0\]\.workflow\?/);
 });
 
-test("removed keys say which release removed them and what to do", () => {
-  assert.deepEqual(configIssues({ adopt: { hold: {} }, rust: {}, changelog: { versionSource: "pyproject.toml" } }), [
+test("removed keys say they were removed and what to do", () => {
+  assert.deepEqual(configIssues({ adopt: { hold: {} }, rust: {}, changelog: { versionSource: "pyproject.toml" }, fileBudget: {} }), [
     `adopt: ${REMOVED_KEYS.adopt}`,
     `rust: ${REMOVED_KEYS.rust}`,
     `changelog.versionSource: ${REMOVED_KEYS["changelog.versionSource"]}`,
+    `fileBudget: ${REMOVED_KEYS.fileBudget}`,
   ]);
-  for (const message of Object.values(REMOVED_KEYS)) assert.match(message, /removed in 0\.10\.0/);
+  for (const message of Object.values(REMOVED_KEYS)) assert.match(message, /removed\b/);
 });
 
 test("sections and notify targets must be objects", () => {
@@ -238,13 +239,11 @@ test("CONFIG_KEYS and STEP_KEYS match the keys src/ reads", () => {
     .filter(file => file.endsWith(".mjs"))
     .map(file => path.join("src", file));
   const sources = Object.fromEntries(files.map(file => [file, fs.readFileSync(path.join(kitRoot, file), "utf8")]));
-  // Locals named config that are not package-kit.config.mjs: file-budget's allowlist file.
-  const notRepoConfig = { "src/file-budget.mjs": ["version", "files"] };
   const sections = Object.keys(CONFIG_KEYS);
   for (const [file, text] of Object.entries(sources)) {
     // File names such as package-kit.config.mjs are not reads.
     for (const [, section, key] of text.replace(/[\w./-]+\.mjs\b/g, "").matchAll(/\bconfig\??\.(\w+)(?:\??\.(\w+))?/g)) {
-      if (section === "root" || notRepoConfig[file]?.includes(section)) continue;
+      if (section === "root") continue;
       assert.ok(sections.includes(section), `${file} reads config.${section}, which CONFIG_KEYS lacks`);
       if (key) assert.ok(CONFIG_KEYS[section].includes(key), `${file} reads config.${section}.${key}, which CONFIG_KEYS.${section} lacks`);
     }

@@ -37,13 +37,6 @@ export default {
         const lane = run("node_modules/.bin/package-kit-lane", ["--help"], { cwd: consumerDir });
         if (lane.status === 0 && lane.stdout.includes("Usage: package-kit-lane")) ok("node_modules/.bin/package-kit-lane runs");
         else fail(`node_modules/.bin/package-kit-lane --help exited ${lane.status}:\n${lane.stdout}${lane.stderr}`);
-        // The friction module reads the contract it ships with when it loads; its deprecation goes to stderr only.
-        const friction = run("node_modules/.bin/package-kit", ["friction", "help"], { cwd: consumerDir });
-        if (friction.status === 0 && friction.stdout.includes("package-kit friction log") && friction.stderr.includes("package-kit friction is deprecated")) ok("package-kit friction loads its shipped contract");
-        else fail(`package-kit friction help exited ${friction.status}:\n${friction.stdout}${friction.stderr}`);
-        const serve = run("node_modules/.bin/package-kit", ["serve", "--help"], { cwd: consumerDir });
-        if (serve.status === 0 && serve.stdout.includes("Usage: package-kit serve <dir>")) ok("package-kit serve runs from packed consumer");
-        else fail(`package-kit serve --help exited ${serve.status}:\n${serve.stdout}${serve.stderr}`);
       },
     ],
   },

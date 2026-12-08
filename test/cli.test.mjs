@@ -4,12 +4,11 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 
-import { FRICTION_DEPRECATION, REMOVED_COMMANDS } from "../src/cli.mjs";
-import { runFriction } from "../src/friction.mjs";
+import { REMOVED_COMMANDS } from "../src/cli.mjs";
 import { kitRoot, rootPackageFiles, tempRepository } from "./fixtures.mjs";
 
 const cli = (args, { cwd = os.tmpdir(), env = {} } = {}) => spawnSync(process.execPath, [path.join(kitRoot, "src/cli.mjs"), ...args], {
-  encoding: "utf8", cwd, env: { ...process.env, FRICTION_JOURNAL: "off", ...env },
+  encoding: "utf8", cwd, env: { ...process.env, ...env },
 });
 
 for (const command of ["tls", "adopt", "rust"]) {
@@ -55,23 +54,6 @@ test("publish --prerelease validates its options and routes valid flags to runPr
   } finally {
     repository.cleanup();
   }
-});
-
-test("friction still works, with its deprecation on stderr and stdout unchanged", () => {
-  const result = cli(["friction", "help"]);
-  assert.equal(result.status, 0, result.stderr);
-  assert.equal(result.stderr, `${FRICTION_DEPRECATION}\n`);
-  // stdout is exactly what the friction module prints, so piped output stays parseable.
-  const printed = [];
-  const { log } = console;
-  console.log = (...args) => printed.push(args.join(" "));
-  try {
-    runFriction(["help"]);
-  } finally {
-    console.log = log;
-  }
-  assert.equal(result.stdout, `${printed.join("\n")}\n`);
-  assert.match(result.stdout, /package-kit friction log/);
 });
 
 test("heavy still runs its command", () => {

@@ -11,16 +11,12 @@ const USAGE = `Usage: package-kit <command>
   shoot <story id filter...> [<storybook url>|--url=] [--theme=light,dark] [--width=1280,375]
         [--browser=chromium,firefox,webkit,safari] [--out=<dir>] [--viewport]
                                    screenshot Storybook stories, under a lease of shoot.slots
-  serve <dir> [--port N] [--host 127.0.0.1]
-                                   HTTP/1.1 Keep-Alive static preview server
   checks                           run PACKAGE_KIT_CHECKS' list of {name, run} in order, as browser.yml does
   verified-tree                    in a workflow: link each PACKAGE_KIT_PLANS plan to a passed result of this tree
   test-hygiene [--init|--update] [--base REF] [--warn-lowered]
                                    shrink-only test rules: fixed sleeps, timing assertions, UI/CSS/DOM/console/mock rules
-  file-budget [--staged] [--all] [--init|--update] [--json]
-                                   per-glob file-size budgets (lines or bytes) and a shrink-only allowlist
   hooks <install|sync|check|status>
-  check [file-budget]              managed hooks, workflow references and packageManager match the kit
+  check                            managed hooks, workflow references and packageManager match the kit
   check-changelogs [--release]
   check-changelog-entries <base>..<head>
                                    each commit changing changelog.paths adds an Unreleased line or says "Changelog: none"
@@ -33,17 +29,17 @@ const USAGE = `Usage: package-kit <command>
   publish [--resume]
   publish --prerelease <preid> --dist-tag <tag> [--ref <ref>] [--dry-run]
   notify                           request publish.notify's workflows again
-  friction <log|report|export>     deprecated: the local agent friction journal, moving to mastack
   packed-consumer [--keep]`;
 
-// Commands 0.10.0 removed: each exits 1 with what to do instead.
+// Removed commands: each exits 1 with what to do instead.
 export const REMOVED_COMMANDS = {
   tls: "package-kit tls was removed in 0.10.0: Bun 1.4.4, the floor package-kit and its setup-bun action require, already rejects the eMudhra chains. Delete the security:tls script.",
   adopt: "package-kit adopt was removed in 0.10.0: bump @maxvyshniakov/* pins by hand, or with bun update.",
   rust: "package-kit rust was removed in 0.10.0: package-kit covers Bun JavaScript and TypeScript packages only. Run cargo directly.",
+  friction: "package-kit friction was removed: the friction journal moved to mastack friction.",
+  "file-budget": "package-kit file-budget was removed: use a project script or repository linter instead.",
+  serve: "package-kit serve was removed: use a general HTTP server or project script instead.",
 };
-
-export const FRICTION_DEPRECATION = "package-kit friction is deprecated and moves to mastack's friction command; it will be removed in a later release.";
 
 export async function main([command, ...args]) {
   if (Object.keys(process.env).some(name => name.startsWith("REPO_KIT_"))) {
@@ -52,6 +48,10 @@ export async function main([command, ...args]) {
   }
   if (Object.hasOwn(REMOVED_COMMANDS, command)) {
     console.error(REMOVED_COMMANDS[command]);
+    return 1;
+  }
+  if (command === "check" && args[0] === "file-budget") {
+    console.error(REMOVED_COMMANDS["file-budget"]);
     return 1;
   }
   if (command === "heavy") {
@@ -85,34 +85,6 @@ export async function main([command, ...args]) {
       config = { root: execFileSync("git", ["rev-parse", "--show-toplevel"], { encoding: "utf8" }).trim() };
     }
     return runTestHygiene({ root: config.root, config, args });
-  }
-  if (command === "file-budget" || (command === "check" && args[0] === "file-budget")) {
-    const budgetArgs = command === "check" ? args.slice(1) : args;
-    const [{ findRoot, loadConfig, LegacyConfigError }, { runFileBudget }] = await Promise.all([import("./config.mjs"), import("./file-budget.mjs")]);
-    let root = null;
-    try {
-      root = findRoot();
-    } catch (error) {
-      if (error instanceof LegacyConfigError) throw error;
-      // No package-kit.config.mjs: resolve the Git top-level directory.
-    }
-    let config;
-    if (root) config = await loadConfig(root);
-    else {
-      const { execFileSync } = await import("node:child_process");
-      config = { root: execFileSync("git", ["rev-parse", "--show-toplevel"], { encoding: "utf8" }).trim() };
-    }
-    return runFileBudget({ root: config.root, config, args: budgetArgs });
-  }
-  if (command === "friction") {
-    // stderr only: `friction report --json` and `friction export` output may be piped.
-    console.error(FRICTION_DEPRECATION);
-    const { runFriction } = await import("./friction.mjs");
-    return runFriction(args);
-  }
-  if (command === "serve") {
-    const { runServe } = await import("./serve.mjs");
-    return runServe(args);
   }
   if (!command || command === "help" || command === "--help") return usage(0);
 
