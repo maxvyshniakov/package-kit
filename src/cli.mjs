@@ -12,6 +12,8 @@ const USAGE = `Usage: package-kit <command>
   hooks <install|sync|check|status>
                                    manage the package-specific commit-msg changelog guard
   check                            managed hooks, workflow references and packageManager match the kit
+  migrate --check                  check agent docs, scripts/run-leased.mjs, and release/browser slot leasing
+  migrate --sync                   copy the canonical templates/run-leased.mjs to scripts/run-leased.mjs
   check-changelogs [--release]
   check-changelog-entries <base>..<head>
                                    each commit changing changelog.paths adds an Unreleased line or says "Changelog: none"
@@ -98,6 +100,19 @@ export async function main([command, ...args]) {
     case "check": {
       const { kitIssues } = await import("./check.mjs");
       return report("package-kit check", kitIssues(config.root, config));
+    }
+    case "migrate": {
+      const { migrateIssues, syncRunLeasedTemplate } = await import("./migrate-check.mjs");
+      const check = args.includes("--check");
+      const sync = args.includes("--sync");
+      const unknown = args.filter(arg => arg !== "--check" && arg !== "--sync");
+      if (unknown.length || check === sync) return usage();
+      if (sync) {
+        const result = syncRunLeasedTemplate(config.root);
+        console.log(`package-kit migrate --sync: ${result.changed ? `wrote ${result.path}` : `${result.path} already up to date`}`);
+        return 0;
+      }
+      return report("package-kit migrate --check", await migrateIssues(config.root));
     }
     case "check-changelogs": {
       const { runCheckChangelogs } = await import("./check-changelogs.mjs");

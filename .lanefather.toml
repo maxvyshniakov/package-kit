@@ -24,9 +24,9 @@ cheap = true
 [[checks.steps]]
 name = "tests"
 command = ["bun", "run", "test"]
-inputs = ["src/**", "actions/**", "scripts/**", "test/**", ".github/workflows/**", ".lanefather.toml", "docs/**", "package.json", "package-kit.config.mjs"]
+inputs = ["src/**", "templates/**", "actions/**", "scripts/**", "test/**", ".github/workflows/**", ".lanefather.toml", "AGENTS.md", "docs/**", "package.json", "package-kit.config.mjs"]
 
 [[checks.steps]]
 name = "packed-consumer"
 command = ["bun", "run", "check:consumer"]
-inputs = ["bin/**", "src/**", "package.json", "package-kit.config.mjs", "README.md", "docs/reference.md", "CHANGELOG.md", "LICENSE"]
+inputs = ["bin/**", "src/**", "templates/**", "package.json", "package-kit.config.mjs", "README.md", "docs/reference.md", "CHANGELOG.md", "LICENSE"]

@@ -21,11 +21,13 @@
     "./shoot": "./src/shoot.mjs",
     "./test-hygiene": "./src/test-hygiene.mjs",
     "./package.json": "./package.json",
-    "./safari-background": "./src/safari-background/index.mjs"
+    "./safari-background": "./src/safari-background/index.mjs",
+    "./templates/run-leased.mjs": "./templates/run-leased.mjs"
   },
   "files": [
     "bin",
     "src",
+    "templates",
     "README.md",
     "docs/reference.md",
     "CHANGELOG.md",

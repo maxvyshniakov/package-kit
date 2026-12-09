@@ -7,10 +7,13 @@ Versions and release rules: [README.md](README.md#versioning).
 ### Added
 
 - Add composite action `actions/safe-checkout` (used by `verify.yml`, `browser.yml`, `deploy-storybook.yml`, `release.yml`, and `update-package-kit.yml`) to heal stale `core.sparseCheckout` / `.git/info/sparse-checkout` / `skip-worktree` or corrupt Git state before checkout, assert `package.json` exists afterward, and wipe-and-retry checkout once before failing (#41).
+- Ship a tested canonical `templates/run-leased.mjs` wrapper in the published npm tarball (`files` and `./templates/run-leased.mjs` export) supporting `--label`, `PACKAGE_KIT_SLOT_*`, `ENOENT` -> exit `127`, and Slotfather self-lease fallback (#42).
+- Add `package-kit migrate --check` (and `package-kit migrate --sync`) to fail on stale `package-kit@1` references in `AGENTS.md` / `docs/agents/**`, consumer `scripts/run-leased.mjs` drifting from `templates/run-leased.mjs`, and missing explicit `release.slots` or unleased browser verification scripts, and wire it into `release-gate` pre-flight alongside the stale-package-kit check (#42).
 
 ### Changed
 
 - `test-hygiene`: extend `browser-fixed-sleep` to flag `browser("wait", <ms>)` and `browser('wait', <ms>)` CLI-wrapper fixed waits while continuing to allow `// sleep-ok: <reason>` justifications, zero waits, non-numeric selector/flag waits, and non-wait `browser(...)` calls (#43).
+- `release-gate` now enforces `migrate --check` in pre-flight before running verification legs; consumers can run `package-kit migrate --sync` to sync `scripts/run-leased.mjs` and resolve reported migration drift (#42).
 
 ## 2.0.0 - 2026-12-08
 

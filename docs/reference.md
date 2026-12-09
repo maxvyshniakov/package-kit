@@ -42,9 +42,10 @@ The package scripts stay concise:
 ```
 
 `package-kit shoot` and `package-kit release-gate` take their own slotfather lease (`shoot.slots`, `release.slots`)
-when `slotfather` is on `PATH` and no outer `SLOTFATHER_LEASE` is held. Other heavy scripts wrap themselves directly
-with `slotfather run -n K -- <command>`. `PACKAGE_KIT_SLOT_WAIT=<seconds>` makes every lease give up after that long
-(slotfather exits 75).
+when `slotfather` is on `PATH` and no outer `SLOTFATHER_LEASE` is held. Other heavy scripts can copy the canonical
+`templates/run-leased.mjs` wrapper (via `package-kit migrate --sync`) to `scripts/run-leased.mjs` or wrap themselves
+directly with `slotfather run -n K -- <command>`. `PACKAGE_KIT_SLOT_WAIT=<seconds>` makes every lease give up after
+that long (slotfather exits 75).
 
 ## package-kit.config.mjs
 
@@ -113,6 +114,7 @@ The keys are `CONFIG_KEYS` and `NOTIFY_KEYS` in `src/config.mjs`; a test keeps t
 | `hooks sync` | Writes `.githooks/commit-msg` when `changelog.paths` is configured (`hooks.managed` can opt out with `[]`). Never replaces a repository's own `commit-msg` or Lanefather-managed hooks (`pre-push`, `reference-transaction`). |
 | `hooks check` / `hooks status` | The tracked managed `commit-msg` hook matches the kit / Git would run every tracked hook. |
 | `check` | `hooks check`. Every `maxvyshniakov/package-kit/...@` reference in `.github/workflows` names the installed version. `packageManager` names `bun@1.4.4`. |
+| `migrate --check` / `migrate --sync` | `--check`: fails on stale `package-kit@1` references in `AGENTS.md` and `docs/agents/**`, consumer `scripts/run-leased.mjs` drifting from the shipped `templates/run-leased.mjs`, or missing explicit `release.slots` / unleased browser verification scripts. `--sync`: copies `templates/run-leased.mjs` to `scripts/run-leased.mjs`. Also enforced pre-flight by `release-gate`. |
 | `check-changelogs [--release]` | Changelog format (including one `### <Heading>` of each kind per release, and rejecting `- Breaking:` outside `### Breaking`), version agreement (`package.json`, the newest release, `bun.lock`, quick start archives) and peer ranges. `--release`: no unreleased entries. |
 | `check-changelog-entries <base>..<head>` | The [changelog-entry guard](#changelog-entries) on every commit of the range. Without `changelog.paths`, nothing. |
 | `commit-msg <message file>` | Runs from `.githooks/commit-msg`: the same guard on the commit being made. Skip once with `git commit --no-verify`. |

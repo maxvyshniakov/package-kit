@@ -61,6 +61,8 @@ test("help lists no removed command", () => {
     assert.doesNotMatch(result.stdout, new RegExp(`^ {2}${command}\\b`, "m"), command);
   }
   assert.match(result.stdout, /^ {2}shoot </m);
+  assert.match(result.stdout, /^ {2}migrate --check\b/m);
+  assert.match(result.stdout, /^ {2}migrate --sync\b/m);
   assert.match(result.stdout, /^ {2}publish \[--resume\]$/m);
   assert.match(result.stdout, /^ {2}publish --prerelease <preid> --dist-tag <tag> \[--ref <ref>\] \[--dry-run\]$/m);
 });
@@ -97,6 +99,33 @@ test("a config with an unknown or removed key fails the command with the key's p
     assert.match(result.stderr, /^package-kit: package-kit\.config\.mjs:\n {2}unknown key publish\.checkss; did you mean publish\.checks\?/);
     assert.match(result.stderr, /\n {2}verify: package-kit verify was removed in 2\.0\.0/);
     assert.match(result.stderr, /\n {2}rust: package-kit rust was removed in 0\.10\.0/);
+  } finally {
+    repository.cleanup();
+  }
+});
+
+test("package-kit migrate --check fails on drifted run-leased.mjs and passes after migrate --sync", () => {
+  const repository = tempRepository(rootPackageFiles({
+    "AGENTS.md": "Run `bun run verify`.\n",
+    "scripts/run-leased.mjs": "#!/usr/bin/env node\nconsole.log('old');\n",
+  }));
+  try {
+    const badArgs = cli(["migrate"], { cwd: repository.root });
+    assert.equal(badArgs.status, 1);
+    assert.match(badArgs.stderr, /Usage: package-kit <command>/);
+
+    const failed = cli(["migrate", "--check"], { cwd: repository.root });
+    assert.equal(failed.status, 1);
+    assert.match(failed.stderr, /package-kit migrate --check:/);
+    assert.match(failed.stderr, /scripts\/run-leased\.mjs:/);
+
+    const synced = cli(["migrate", "--sync"], { cwd: repository.root });
+    assert.equal(synced.status, 0, synced.stderr);
+    assert.match(synced.stdout, /wrote scripts\/run-leased\.mjs/);
+
+    const passed = cli(["migrate", "--check"], { cwd: repository.root });
+    assert.equal(passed.status, 0, passed.stderr);
+    assert.match(passed.stdout, /package-kit migrate --check: ok/);
   } finally {
     repository.cleanup();
   }

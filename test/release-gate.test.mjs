@@ -156,7 +156,7 @@ function gateFixture({ verifyExit = "0", browserExit, browser = false, historica
   } : {
     "package.json": { name: "@maxvyshniakov/example", version: "0.2.0", scripts: { verify: "node scripts/verify.mjs" } },
     "package-kit.config.mjs": browser
-      ? "export default { release: { browser: true } };\n"
+      ? "export default { release: { slots: 1, browser: true } };\n"
       : "export default {};\n",
   };
   const repository = tempRepository({ ...baseFiles, ...extraFiles }, { git: true });
@@ -703,6 +703,50 @@ esac
     assert.equal(run.result, 1);
     const state = readGateState(path.join(fixture.root, ".git/package-kit-gate"), fixture.sha);
     assert.deepEqual(state.failedSteps, ["browser checks 3/3"]);
+  } finally {
+    fixture.cleanup();
+  }
+});
+
+test("release-gate refuses a commit that fails package-kit migrate --check before taking a lease", async () => {
+  const fixture = gateFixture({
+    extraFiles: {
+      "AGENTS.md": "Run `package-kit verify` and `.githooks/lane-check`.\n",
+      "scripts/run-leased.mjs": "#!/usr/bin/env node\nconsole.log('drifted');\n",
+    },
+  });
+  try {
+    let leased = false;
+    const { result, output } = await fixture.gate(["--no-attest"], {
+      lease: async () => { leased = true; return false; },
+    });
+    assert.equal(result, 1, output);
+    assert.equal(leased, false, "must fail pre-flight before acquiring a slotfather lease");
+    assert.match(output, /failed package-kit migrate --check:/);
+    assert.match(output, /AGENTS\.md:1:/);
+    assert.match(output, /scripts\/run-leased\.mjs:/);
+    assert.deepEqual(fixture.ran(), []);
+  } finally {
+    fixture.cleanup();
+  }
+});
+
+test("release-gate skips 2.0 migrate --check on commits pinned to package-kit 1.x", async () => {
+  const fixture = gateFixture({
+    extraFiles: {
+      "package.json": {
+        name: "@maxvyshniakov/example",
+        version: "0.2.0",
+        scripts: { verify: "node scripts/verify.mjs" },
+        devDependencies: { "@maxvyshniakov/package-kit": "1.3.0" },
+      },
+      "AGENTS.md": "Run `package-kit verify`.\n",
+    },
+  });
+  try {
+    const { result, output } = await fixture.gate(["--no-attest"], { kitVersion: "2.0.0" });
+    assert.equal(result, 0, output);
+    assert.doesNotMatch(output, /failed package-kit migrate --check/);
   } finally {
     fixture.cleanup();
   }

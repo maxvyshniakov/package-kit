@@ -121,3 +121,10 @@ test("packed-consumer installs and imports the prebuilt archive publish hands it
     repository.cleanup();
   }
 });
+
+test("package.json publishes templates/run-leased.mjs in files and exports", () => {
+  const ownManifest = JSON.parse(fs.readFileSync(new URL("../package.json", import.meta.url), "utf8"));
+  assert.ok(ownManifest.files.includes("templates"), "templates directory must be in package.json files");
+  assert.equal(ownManifest.exports["./templates/run-leased.mjs"], "./templates/run-leased.mjs");
+  assert.ok(fs.existsSync(new URL("../templates/run-leased.mjs", import.meta.url)));
+});

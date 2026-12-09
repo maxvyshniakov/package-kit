@@ -33,6 +33,7 @@ import { cleanEnvironment, commonGitDir, gitResult, gitRunner } from "./git.mjs"
 import { client as githubClient, repositoryOf } from "./github.mjs";
 import { compareVersions, isStableVersion, satisfiesRange } from "./semver.mjs";
 import { leaseSelf } from "./lease.mjs";
+import { commitMigrationIssues } from "./migrate-check.mjs";
 import { TOKEN_HINT, resolveToken } from "./token.mjs";
 import { KIT_VERSION, bunTooOld, localBunVersion } from "./toolchain.mjs";
 
@@ -550,6 +551,16 @@ export async function runReleaseGate(config, args = [], deps = {}) {
   const headSha = gitResult(config.root, ["rev-parse", "HEAD"], { env: gitEnv, allowFailure: true }).stdout?.trim() || null;
   const drift = checkCommitPackageKitDrift(config.root, sha, { env: gitEnv, kitVersion, headSha });
   if (drift.status === "stale") return fail(`release-gate: ${drift.message}.`);
+  const targetIsLegacyKit = Boolean(drift.targetVersion && compareKitVersions(drift.targetVersion, "2.0.0") < 0);
+  if (!targetIsLegacyKit) {
+    const migrationIssues = commitMigrationIssues(config.root, sha, { env: gitEnv });
+    if (migrationIssues.length) {
+      return fail([
+        `release-gate: ${short} failed package-kit migrate --check:`,
+        ...migrationIssues.map(issue => `  ${issue}`),
+      ]);
+    }
+  }
 
   if (await lease(config.release?.slots ?? 1, { env, purpose: "release-gate" })) return process.exitCode;
 
