@@ -53,7 +53,7 @@ jobs:
           echo "::error::A public repository must not run this workflow on a self-hosted runner: a pull request from a fork chooses the code it runs. Drop the runner input to use ubuntu-latest."
           exit 1
       - if: inputs.enabled
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        uses: maxvyshniakov/package-kit/actions/safe-checkout@v2.0.0
         with:
           fetch-depth: 0
       - if: inputs.enabled

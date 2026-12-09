@@ -75,7 +75,7 @@ jobs:
             exit 1
           fi
           echo "value=$VERSION" >> "$GITHUB_OUTPUT"
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: maxvyshniakov/package-kit/actions/safe-checkout@v2.0.0
         with:
           ref: ${{ inputs.branch }}
           fetch-depth: 0

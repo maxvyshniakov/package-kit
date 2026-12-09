@@ -77,7 +77,7 @@ jobs:
         env:
           VERIFIED_URL: ${{ inputs.verified-url }}
       - if: inputs.verified-url == ''
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        uses: maxvyshniakov/package-kit/actions/safe-checkout@v2.0.0
         with:
           fetch-depth: ${{ inputs.fetch-depth }}
       - if: inputs.verified-url == ''

@@ -1,0 +1,56 @@
+name: Safe checkout
+description: >-
+  Heals stale sparse-checkout or corrupt Git state on persistent runners before
+  running actions/checkout, asserts that package.json (or require-file) exists
+  afterward, and wipes the workspace to retry checkout once on failure or a
+  missing required file.
+inputs:
+  ref:
+    description: The branch, tag or SHA to checkout. Defaults to actions/checkout's default.
+    default: ""
+  fetch-depth:
+    description: Number of commits to fetch; 0 fetches all history for all branches and tags.
+    default: "1"
+  persist-credentials:
+    description: Whether to configure the token or SSH key with the local git config.
+    default: "true"
+  token:
+    description: Personal access token (PAT) used to fetch the repository.
+    default: ${{ github.token }}
+  require-file:
+    description: Path that must exist after checkout; triggers one wipe-and-retry when missing. Empty disables the check.
+    default: package.json
+runs:
+  using: composite
+  steps:
+    - name: Heal workspace before checkout
+      shell: bash
+      run: bash "$GITHUB_ACTION_PATH/heal.sh" pre
+    - id: checkout
+      continue-on-error: true
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        ref: ${{ inputs.ref }}
+        fetch-depth: ${{ inputs.fetch-depth }}
+        persist-credentials: ${{ inputs.persist-credentials }}
+        token: ${{ inputs.token }}
+    - id: verify
+      name: Verify checkout or wipe for retry
+      shell: bash
+      run: bash "$GITHUB_ACTION_PATH/heal.sh" post
+      env:
+        CHECKOUT_OUTCOME: ${{ steps.checkout.outcome }}
+        REQUIRE_FILE: ${{ inputs.require-file }}
+    - name: Retry checkout on clean workspace
+      if: steps.verify.outputs.retry == 'true'
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        ref: ${{ inputs.ref }}
+        fetch-depth: ${{ inputs.fetch-depth }}
+        persist-credentials: ${{ inputs.persist-credentials }}
+        token: ${{ inputs.token }}
+    - name: Assert required file after checkout
+      shell: bash
+      run: bash "$GITHUB_ACTION_PATH/heal.sh" assert
+      env:
+        REQUIRE_FILE: ${{ inputs.require-file }}

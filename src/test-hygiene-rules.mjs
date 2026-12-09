@@ -405,10 +405,32 @@ export function computedStyleSpyFindings(text, masked = maskJs(text)) {
 
 const ZERO_LITERAL = /^\s*0(?:\.0+)?\s*$/;
 const POSITIVE_NUMBER = /^\s*(?:\d[\d_]*(?:\.\d+)?|\.\d+)\s*$/;
+const NUMERIC_LITERAL = /^(?:\d[\d_]*(?:\.\d+)?|\.\d+)(?:e[+-]?\d+)?$/i;
+const NUMERIC_EXPR = /^[\d_.\s+\-*/()]+$/;
 const WAIT_FOR_TIMEOUT = /\bwaitForTimeout\s*\(/g;
 const SET_TIMEOUT_CALL = /(?<!\.)\bsetTimeout\s*\(|\b(?:globalThis|window|timers)\s*\.\s*setTimeout\s*\(/g;
 const WELL_KNOWN_SLEEP_CALL = /(?:\bBun\.|(?<![\w.]))(?:pause|sleep|delay)\s*\(/g;
 const STRING_EVAL_CALL = /(?:(?:\.\s*|\b)(?:eval|evaluate|page|chrome)\s*\(|\bbrowser\s*\()/g;
+
+/** Whether a raw argument expression is a positive numeric literal, numeric string literal, or unquoted pure numeric arithmetic expression. */
+function isPositiveNumericArg(rawExpr) {
+  const expr = rawExpr.trim();
+  if (!expr) return false;
+  if ((expr[0] === '"' || expr[0] === "'" || expr[0] === "`") && expr[expr.length - 1] === expr[0] && expr.length >= 2) {
+    const inner = expr.slice(1, -1).trim();
+    return Boolean(inner) && NUMERIC_LITERAL.test(inner) && Number(inner.replaceAll("_", "")) > 0;
+  }
+  if (NUMERIC_LITERAL.test(expr)) return Number(expr.replaceAll("_", "")) > 0;
+  if (NUMERIC_EXPR.test(expr) && /\d/.test(expr)) {
+    try {
+      const value = Function(`"use strict"; return (${expr.replaceAll("_", "")});`)();
+      return typeof value === "number" && Number.isFinite(value) && value > 0;
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
 
 /** Whether a delay argument expression represents a non-zero wait (positive number or non-zero dynamic expression). */
 function isNonZeroDelay(expr) {
@@ -572,7 +594,11 @@ export function browserFixedSleepFindings(text, masked = maskJs(text)) {
 
   const record = (pos, end, message, extraLineIndex = -1) => {
     const line = lineAt(text, pos);
+    const endLine = lineAt(text, Math.max(pos, end - 1));
     if (hasLineMarker(rawLines, line - 1, SLEEP_OK)) return;
+    for (let l = line; l < endLine; l++) {
+      if (SLEEP_OK.test(rawLines[l] ?? "")) return;
+    }
     if (extraLineIndex >= 0 && hasLineMarker(rawLines, extraLineIndex, SLEEP_OK)) return;
     const key = `${line}:${pos}`;
     if (seen.has(key)) return;
@@ -660,7 +686,8 @@ export function browserFixedSleepFindings(text, masked = maskJs(text)) {
     }
   }
 
-  // 5. String-evaluated browser waits: `eval("...")`, `evaluate("...")`, `client.page("...")`, `browser("eval", "...")`
+  // 5. String-evaluated browser waits (`eval("...")`, `evaluate("...")`, `client.page("...")`, `browser("eval", "...")`)
+  //    and CLI-wrapper fixed waits (`browser("wait", <ms>)`).
   for (const m of codeOnly.matchAll(STRING_EVAL_CALL)) {
     const openParen = m.index + m[0].length - 1;
     const call = parseCallArgs(codeOnly, openParen);
@@ -668,8 +695,16 @@ export function browserFixedSleepFindings(text, masked = maskJs(text)) {
 
     let scriptArg = call.args[0];
     if (/\bbrowser\s*\($/.test(m[0])) {
+      if (call.args.length < 2) continue;
       const firstRaw = noComments.slice(call.args[0].start, call.args[0].end).trim();
-      if (!/^["'`]eval["'`]$/.test(firstRaw) || call.args.length < 2) continue;
+      if (/^["'`]wait["'`]$/.test(firstRaw)) {
+        const waitArg = noComments.slice(call.args[1].start, call.args[1].end);
+        if (isPositiveNumericArg(waitArg)) {
+          record(m.index, call.end + 1, "fixed browser sleep");
+        }
+        continue;
+      }
+      if (!/^["'`]eval["'`]$/.test(firstRaw)) continue;
       scriptArg = call.args[1];
     }
 

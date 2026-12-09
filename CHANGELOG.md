@@ -4,6 +4,14 @@ Versions and release rules: [README.md](README.md#versioning).
 
 ## Unreleased
 
+### Added
+
+- Add composite action `actions/safe-checkout` (used by `verify.yml`, `browser.yml`, `deploy-storybook.yml`, `release.yml`, and `update-package-kit.yml`) to heal stale `core.sparseCheckout` / `.git/info/sparse-checkout` / `skip-worktree` or corrupt Git state before checkout, assert `package.json` exists afterward, and wipe-and-retry checkout once before failing (#41).
+
+### Changed
+
+- `test-hygiene`: extend `browser-fixed-sleep` to flag `browser("wait", <ms>)` and `browser('wait', <ms>)` CLI-wrapper fixed waits while continuing to allow `// sleep-ok: <reason>` justifications, zero waits, non-numeric selector/flag waits, and non-wait `browser(...)` calls (#43).
+
 ## 2.0.0 - 2026-12-08
 
 ### Breaking

@@ -682,6 +682,111 @@ test("browser-fixed-sleep handles default-parameter wrappers, watchdog helpers, 
   assert.deepEqual(lines(browserFixedSleepFindings(timersPromises)), [2]);
 });
 
+test("browser-fixed-sleep flags browser('wait', <ms>) CLI waits and allows justified, zero, non-numeric, and non-wait calls", () => {
+  const text = [
+    'browser("wait", 600);', // line 1: double-quoted numeric literal -> flagged
+    "browser('wait', 1700);", // line 2: single-quoted numeric literal -> flagged
+    'browser(`wait`, 250);', // line 3: template-quoted numeric literal -> flagged
+    'browser("wait", "600");', // line 4: numeric string literal -> flagged
+    'browser("wait", 2 * 300);', // line 5: positive numeric arithmetic -> flagged
+    'browser("wait", 600); // sleep-ok: deliberate animation hold', // line 6: inline justification -> allowed
+    '// sleep-ok: hold for tooltip transition',
+    "browser('wait', 1700);", // line 8: preceding-line justification -> allowed
+    'browser("wait", 0);', // line 9: zero wait -> allowed
+    'browser("wait", "0");', // line 10: zero string wait -> allowed
+    'browser("wait", "10-5");', // line 11: quoted arithmetic treated as selector by CLI -> allowed
+    "browser('wait', '2 * 300');", // line 12: quoted arithmetic -> allowed
+    'browser("wait", "[data-ready=\'true\']");', // line 13: selector wait -> allowed
+    'browser("wait", "--load", "networkidle");', // line 14: flag wait -> allowed
+    'browser("wait", selector);', // line 15: non-numeric variable -> allowed
+    'browser("click", 600);', // line 16: non-wait command -> allowed
+    'browser("open", 1700);', // line 17: non-wait command -> allowed
+    'browser(', // line 18: multi-line call with sleep-ok on argument line -> allowed
+    '  "wait",', // line 19
+    '  600, // sleep-ok: deliberate animation hold', // line 20
+    ');', // line 21
+    'browser(', // line 22: multi-line call with sleep-ok on closing paren line -> allowed
+    '  "wait",', // line 23
+    '  600,', // line 24
+    '); // sleep-ok: hold on closing line', // line 25
+    'browser(', // line 26: unjustified multi-line call -> flagged
+    '  "wait",', // line 27
+    '  600,', // line 28
+    ');', // line 29
+  ].join("\n");
+  assert.deepEqual(lines(browserFixedSleepFindings(text)), [1, 2, 3, 4, 5, 26]);
+});
+
+test("test-hygiene flags browser('wait', <ms>) against a pre-upgrade {} baseline under --base HEAD~1 and passes once replaced or justified", () => {
+  const repo = repository({
+    "test-hygiene-baseline.json": JSON.stringify({
+      version: 1,
+      rules: { "browser-fixed-sleep": {} },
+    }, null, 2) + "\n",
+    "scripts/check-timeline.mjs": [
+      'browser("wait", 600);',
+      "browser('wait', 1700);",
+      'browser("wait", "[data-ready]");',
+    ].join("\n") + "\n",
+  });
+  const config = {
+    testHygiene: {
+      rules: ["browser-fixed-sleep"],
+      browserChecks: ["scripts/check-*.mjs"],
+    },
+  };
+
+  // Commit 1 (pre-upgrade base): baseline has empty {} for browser-fixed-sleep.
+  repo.commit();
+
+  // Commit 2 (upgrade branch): compared against pre-upgrade HEAD~1.
+  write(repo.root, { "README.md": "upgrade\n" });
+  repo.commit();
+
+  const failed = run(repo.root, ["--base", "HEAD~1"], config);
+  assert.equal(failed.code, 1);
+  assert.match(failed.err, /browser-fixed-sleep in scripts\/check-timeline\.mjs: 2 findings, baseline allows 0:/);
+  assert.match(failed.err, /scripts\/check-timeline\.mjs:1: fixed browser sleep: browser\("wait", 600\)/);
+  assert.match(failed.err, /scripts\/check-timeline\.mjs:2: fixed browser sleep: browser\('wait', 1700\)/);
+
+  // Attempting to raise an existing rule key in the baseline is rejected by the shrink-only ratchet.
+  write(repo.root, {
+    "test-hygiene-baseline.json": JSON.stringify({
+      version: 1,
+      rules: { "browser-fixed-sleep": { "scripts/check-timeline.mjs": 2 } },
+    }, null, 2) + "\n",
+  });
+  const raised = run(repo.root, ["--base", "HEAD~1"], config);
+  assert.equal(raised.code, 1);
+  assert.match(raised.err, /raises browser-fixed-sleep for scripts\/check-timeline\.mjs to 2 \(the base has 0\)/);
+
+  // Annotating legitimate waits with `// sleep-ok: <reason>` passes against the pre-upgrade {} baseline.
+  write(repo.root, {
+    "test-hygiene-baseline.json": JSON.stringify({
+      version: 1,
+      rules: { "browser-fixed-sleep": {} },
+    }, null, 2) + "\n",
+    "scripts/check-timeline.mjs": [
+      'browser("wait", 600); // sleep-ok: intentional hold',
+      "browser('wait', 1700); // sleep-ok: intentional hold",
+      'browser("wait", "[data-ready]");',
+    ].join("\n") + "\n",
+  });
+  const justified = run(repo.root, ["--base", "HEAD~1"], config);
+  assert.equal(justified.code, 0, justified.err);
+
+  // Replacing literal waits with condition-based waits also passes against the pre-upgrade {} baseline.
+  write(repo.root, {
+    "scripts/check-timeline.mjs": [
+      'browser("wait", "[data-timeline-ready]");',
+      'browser("wait", "--load", "networkidle");',
+      'browser("wait", "[data-ready]");',
+    ].join("\n") + "\n",
+  });
+  const replaced = run(repo.root, ["--base", "HEAD~1"], config);
+  assert.equal(replaced.code, 0, replaced.err);
+});
+
 test("unfiltered-console-spy rejects negated spy.mock.calls[...] matchers and allows anonymous console.error/warn assertions", () => {
   const text = [
     'describe("edge cases", () => {',

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 
@@ -8,7 +9,7 @@ import { KIT_VERSION, kitReferences } from "../src/check.mjs";
 import { NPM_FLOOR, NPM_RELEASE_WORKFLOW } from "../src/publish.mjs";
 import { compareVersions } from "../src/semver.mjs";
 import { BUN_VERSION } from "../src/token.mjs";
-import { kitRoot } from "./fixtures.mjs";
+import { isolatedGitEnv, kitRoot } from "./fixtures.mjs";
 
 const workflowsDir = path.join(kitRoot, ".github/workflows");
 const read = file => fs.readFileSync(file, "utf8");
@@ -47,7 +48,7 @@ test("verify.yml passes --release for main and pull requests into main only", ()
 test("verify.yml checks out one commit unless the caller asks for history", () => {
   const text = read(path.join(workflowsDir, "verify.yml"));
   assert.match(text, /fetch-depth:\n(?:\s+\w.*\n)*?\s+default: 1\n/);
-  assert.match(text, / {8}uses: actions\/checkout@[0-9a-f]{40}(?: # [^\n]+)?\n {8}with:\n {10}fetch-depth: \$\{\{ inputs\.fetch-depth \}\}\n/);
+  assert.match(text, / {8}uses: maxvyshniakov\/package-kit\/actions\/safe-checkout@v[\d.]+\n {8}with:\n {10}fetch-depth: \$\{\{ inputs\.fetch-depth \}\}\n/);
 });
 
 test("package-kit's own main checks use the current action and ordinary verification", () => {
@@ -129,7 +130,7 @@ test("no action or workflow runs the removed TLS gate", () => {
 });
 
 test("inputs reach shell commands through the environment, not through expressions", () => {
-  for (const file of [...reusable.map(name => path.join(workflowsDir, name)), npmAction]) {
+  for (const file of [...reusable.map(name => path.join(workflowsDir, name)), ...actionFiles]) {
     const text = read(file);
     // A step's `run:` line, and the lines of each `run: |` block.
     const commands = [
@@ -160,6 +161,7 @@ console.log(JSON.stringify(shapes));`;
   assert.deepEqual(shapes["setup-bun/action.yml"], { steps: 2 });
   assert.deepEqual(shapes["browser-checks/action.yml"], { steps: 1 });
   assert.deepEqual(shapes["npm-publish/action.yml"], { steps: 4 });
+  assert.deepEqual(shapes["safe-checkout/action.yml"], { steps: 5 });
   assert.deepEqual(shapes[NPM_RELEASE_WORKFLOW], { on: ["workflow_dispatch"], jobs: ["check", "publish"] });
   for (const file of reusable) assert.deepEqual(shapes[file].on, ["workflow_call"], file);
   assert.deepEqual(shapes["check.yml"].on, ["push", "pull_request", "workflow_dispatch"]);
@@ -366,9 +368,10 @@ test("package-kit's own npm release checks verify --release, then publishes with
   assert.match(read(file), /npm trust github @maxvyshniakov\/package-kit --file release-npm\.yml --repo maxvyshniakov\/package-kit/);
 });
 
-test("all actions/checkout pins in workflows and templates share one Node-24-ready SHA", () => {
+test("all actions/checkout pins in workflows, actions and templates share one Node-24-ready SHA", () => {
   const files = [
     ...fs.readdirSync(workflowsDir).map(file => path.join(workflowsDir, file)),
+    ...actionFiles,
     ...fs.readdirSync(path.join(kitRoot, "docs/templates")).map(file => path.join(kitRoot, "docs/templates", file)),
   ];
   const shas = new Set();
@@ -380,8 +383,8 @@ test("all actions/checkout pins in workflows and templates share one Node-24-rea
       shas.add(sha);
     }
   }
-  assert.ok(checked >= 8, `expected at least 8 actions/checkout pins, found ${checked}`);
-  assert.equal(shas.size, 1, `expected every workflow/template to pin the same actions/checkout SHA, got ${[...shas].join(", ")}`);
+  assert.ok(checked >= 7, `expected at least 7 actions/checkout pins, found ${checked}`);
+  assert.equal(shas.size, 1, `expected every workflow/action/template to pin the same actions/checkout SHA, got ${[...shas].join(", ")}`);
 });
 
 test("update-package-kit.yml enforces concurrency, persist-credentials: false, downgrade guard, trailer commit before verify, and fallback PR", () => {
@@ -397,7 +400,7 @@ test("update-package-kit.yml enforces concurrency, persist-credentials: false, d
   assert.equal(doc.concurrency["cancel-in-progress"], false);
   const { update } = doc.jobs;
   assert.deepEqual(update.permissions, { contents: "write", "pull-requests": "write", packages: "read" });
-  const checkoutStep = update.steps.find(step => String(step.uses ?? "").startsWith("actions/checkout@"));
+  const checkoutStep = update.steps.find(step => String(step.uses ?? "").startsWith("maxvyshniakov/package-kit/actions/safe-checkout@"));
   assert.equal(checkoutStep.with["persist-credentials"], false);
   const text = read(file);
   assert.match(text, /\[\[ ! "\$VERSION" =~ \^\[0-9\]\+\\\.\[0-9\]\+\\\.\[0-9\]\+\$ \]\]/);
@@ -464,4 +467,211 @@ test("the npm caller template grants id-token: write to the publishing job only,
   for (const { ref } of kitReferences(read(npmTemplate))) assert.equal(ref, `v${KIT_VERSION}`);
   // The trusted publisher registration names this caller's file.
   assert.match(read(npmTemplate), new RegExp(`npm trust github <package> --file ${NPM_RELEASE_WORKFLOW.replace(".", "\\.")} --repo`));
+});
+
+test("every reusable workflow checks out through actions/safe-checkout at this release's tag", () => {
+  for (const file of reusable) {
+    const text = read(path.join(workflowsDir, file));
+    const references = kitReferences(text);
+    assert.ok(references.some(({ target }) => target === "actions/safe-checkout"), `${file} must use actions/safe-checkout`);
+    assert.doesNotMatch(text, /uses:\s*actions\/checkout@/, `${file} must not bypass actions/safe-checkout`);
+  }
+  const safeCheckout = read(path.join(kitRoot, "actions/safe-checkout/action.yml"));
+  assert.match(safeCheckout, /run: bash "\$GITHUB_ACTION_PATH\/heal\.sh" pre\n/);
+  assert.match(safeCheckout, /continue-on-error: true\n/);
+  assert.match(safeCheckout, /run: bash "\$GITHUB_ACTION_PATH\/heal\.sh" post\n/);
+  assert.match(safeCheckout, /if: steps\.verify\.outputs\.retry == 'true'\n/);
+  assert.match(safeCheckout, /run: bash "\$GITHUB_ACTION_PATH\/heal\.sh" assert\n/);
+  const checkoutBlocks = [...safeCheckout.matchAll(/(uses:\s*actions\/checkout@[^\n]+\n\s+with:\n(?: {8}[^\n]+\n?)+)/g)].map(m => m[1].trimEnd());
+  assert.equal(checkoutBlocks.length, 2, "safe-checkout must have exactly two actions/checkout steps (initial + retry)");
+  assert.equal(checkoutBlocks[0], checkoutBlocks[1], "both actions/checkout uses/with blocks in safe-checkout must stay identical");
+  assert.ok(fs.existsSync(path.join(kitRoot, "actions/safe-checkout/heal.sh")));
+});
+
+test("actions/safe-checkout/heal.sh self-heals a poisoned sparse-checkout workspace and recovers package.json", () => {
+  const healScript = path.join(kitRoot, "actions/safe-checkout/heal.sh");
+  const tmpRoot = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "pk-safe-checkout-")));
+  const baseEnv = isolatedGitEnv();
+  const run = (cmd, args, opts = {}) => spawnSync(cmd, args, { encoding: "utf8", env: baseEnv, ...opts });
+  const git = (cwd, ...args) => {
+    const res = run("git", args, { cwd, env: baseEnv });
+    assert.equal(res.status, 0, `git ${args.join(" ")} failed: ${res.stderr}`);
+    return res.stdout.trim();
+  };
+  const runHeal = (ws, mode, extraEnv = {}) => run("bash", [healScript, mode], {
+    cwd: ws,
+    env: { ...baseEnv, GITHUB_WORKSPACE: ws, ...extraEnv },
+  });
+
+  try {
+    // 1. Seed a bare remote repository with package.json, README.md, docs/guide.md, and .githooks/lane-check.
+    const remote = path.join(tmpRoot, "remote.git");
+    const seed = path.join(tmpRoot, "seed");
+    fs.mkdirSync(remote);
+    fs.mkdirSync(seed);
+    git(remote, "init", "--bare", "-b", "main");
+    git(seed, "init", "-b", "main");
+    fs.writeFileSync(path.join(seed, "package.json"), JSON.stringify({ name: "demo", version: "1.0.0" }) + "\n");
+    fs.writeFileSync(path.join(seed, "README.md"), "# Demo\n");
+    fs.mkdirSync(path.join(seed, "docs"));
+    fs.writeFileSync(path.join(seed, "docs/guide.md"), "# Guide\n");
+    fs.mkdirSync(path.join(seed, ".githooks"));
+    fs.writeFileSync(path.join(seed, ".githooks/lane-check"), "#!/bin/sh\necho committed\n");
+    git(seed, "add", "-A");
+    git(seed, "commit", "-m", "init");
+    git(seed, "remote", "add", "origin", remote);
+    git(seed, "push", "-u", "origin", "main");
+
+    // Helper mimicking actions/checkout: incremental fetch/reset when .git exists, fresh clone when wiped.
+    const simulateCheckout = workspace => {
+      if (fs.existsSync(path.join(workspace, ".git"))) {
+        git(workspace, "fetch", "--depth=1", "origin", "main");
+        git(workspace, "checkout", "--force", "FETCH_HEAD");
+      } else {
+        git(tmpRoot, "clone", "--depth=1", "--branch", "main", remote, workspace);
+      }
+    };
+
+    // 2. Poison a persistent workspace with non-cone sparse-checkout (hiding package.json & .githooks/lane-check)
+    //    plus a stale untracked .githooks/lane-check file on disk.
+    const ws = path.join(tmpRoot, "workspace");
+    git(tmpRoot, "clone", "--branch", "main", remote, ws);
+    git(ws, "sparse-checkout", "set", "--no-cone", "/README.md");
+    assert.equal(fs.existsSync(path.join(ws, "package.json")), false, "poisoned workspace hides package.json");
+    assert.equal(fs.existsSync(path.join(ws, ".git/info/sparse-checkout")), true, "sparse-checkout file present");
+    fs.mkdirSync(path.join(ws, ".githooks"), { recursive: true });
+    fs.writeFileSync(path.join(ws, ".githooks/lane-check"), "#!/bin/sh\necho stale-untracked\n");
+
+    // 3. Run pre-checkout heal -> checkout -> post -> assert.
+    const preRes = runHeal(ws, "pre");
+    assert.equal(preRes.status, 0, preRes.stderr);
+    assert.match(preRes.stdout, /Detected stale sparse-checkout state/);
+    assert.equal(fs.existsSync(path.join(ws, ".git/info/sparse-checkout")), false);
+
+    simulateCheckout(ws);
+
+    const ghOut1 = path.join(tmpRoot, "out1");
+    const postRes1 = runHeal(ws, "post", { CHECKOUT_OUTCOME: "success", REQUIRE_FILE: "package.json", GITHUB_OUTPUT: ghOut1 });
+    assert.equal(postRes1.status, 0, postRes1.stderr);
+    assert.equal(read(ghOut1).trim(), "retry=false");
+
+    const assertRes1 = runHeal(ws, "assert", { REQUIRE_FILE: "package.json" });
+    assert.equal(assertRes1.status, 0, assertRes1.stderr);
+    assert.equal(fs.existsSync(path.join(ws, "package.json")), true, "package.json recovered");
+    assert.equal(read(path.join(ws, ".githooks/lane-check")), "#!/bin/sh\necho committed\n");
+
+    // 4. Healthy workspace is NOT wiped by pre (even when global git config has core.sparseCheckout=true).
+    const marker = path.join(ws, ".git/pk-healthy-marker");
+    fs.writeFileSync(marker, "keep");
+    const globalCfg = path.join(tmpRoot, "global.gitconfig");
+    fs.writeFileSync(globalCfg, "[core]\n\tsparseCheckout = true\n");
+    const healthyPre = runHeal(ws, "pre", { GIT_CONFIG_GLOBAL: globalCfg });
+    assert.equal(healthyPre.status, 0, healthyPre.stderr);
+    assert.equal(fs.existsSync(marker), true, "healthy workspace keeps its .git directory");
+
+    // 5. Cone-mode sparse checkout is detected and healed in pre.
+    git(ws, "sparse-checkout", "set", "--cone", "docs");
+    assert.equal(fs.existsSync(path.join(ws, ".githooks/lane-check")), false, "cone sparse-checkout hides .githooks");
+    const conePre = runHeal(ws, "pre");
+    assert.equal(conePre.status, 0, conePre.stderr);
+    assert.match(conePre.stdout, /Detected stale sparse-checkout state/);
+    assert.equal(fs.existsSync(path.join(ws, ".git")), false, "cone-mode sparse workspace wiped");
+    simulateCheckout(ws);
+    assert.equal(fs.existsSync(path.join(ws, ".githooks/lane-check")), true, ".githooks/lane-check recovered");
+
+    // 6. Lowercase 's' (skip-worktree + assume-unchanged) in ls-files -v triggers pre-checkout heal.
+    git(ws, "update-index", "--assume-unchanged", "package.json");
+    git(ws, "update-index", "--skip-worktree", "package.json");
+    assert.match(git(ws, "ls-files", "-v", "package.json"), /^s\s+package\.json$/);
+    const lowerSPre = runHeal(ws, "pre");
+    assert.equal(lowerSPre.status, 0, lowerSPre.stderr);
+    assert.match(lowerSPre.stdout, /Detected stale sparse-checkout state/);
+    assert.equal(fs.existsSync(path.join(ws, ".git")), false, "lowercase-s skip-worktree workspace wiped");
+    simulateCheckout(ws);
+    assert.equal(fs.existsSync(path.join(ws, "package.json")), true);
+
+    // 7. Corrupt .git (git status fails) triggers pre-checkout wipe and recovers.
+    fs.writeFileSync(path.join(ws, ".git/HEAD"), "corrupt-ref\n");
+    fs.rmSync(path.join(ws, "package.json"));
+    const corruptPre = runHeal(ws, "pre");
+    assert.equal(corruptPre.status, 0, corruptPre.stderr);
+    assert.match(corruptPre.stdout, /git status failed/);
+    assert.equal(fs.existsSync(path.join(ws, ".git")), false, "corrupt workspace wiped");
+    simulateCheckout(ws);
+    assert.equal(fs.existsSync(path.join(ws, "package.json")), true);
+
+    // 8. Missing package.json after checkout triggers post wipe + retry=true and recovers.
+    fs.rmSync(path.join(ws, "package.json"));
+    const ghOut2 = path.join(tmpRoot, "out2");
+    const postMissing = runHeal(ws, "post", { CHECKOUT_OUTCOME: "success", REQUIRE_FILE: "package.json", GITHUB_OUTPUT: ghOut2 });
+    assert.equal(postMissing.status, 0, postMissing.stderr);
+    assert.equal(read(ghOut2).trim(), "retry=true");
+    assert.equal(fs.existsSync(path.join(ws, ".git")), false, "post wiped workspace before retry");
+    simulateCheckout(ws);
+    assert.equal(runHeal(ws, "assert", { REQUIRE_FILE: "package.json" }).status, 0);
+
+    // 9. CHECKOUT_OUTCOME=failure triggers post wipe + retry=true even when package.json exists.
+    const ghOut3 = path.join(tmpRoot, "out3");
+    const postFailed = runHeal(ws, "post", { CHECKOUT_OUTCOME: "failure", REQUIRE_FILE: "package.json", GITHUB_OUTPUT: ghOut3 });
+    assert.equal(postFailed.status, 0, postFailed.stderr);
+    assert.equal(read(ghOut3).trim(), "retry=true");
+    assert.equal(fs.existsSync(path.join(ws, ".git")), false, "post wiped workspace on checkout failure");
+    simulateCheckout(ws);
+    assert.equal(runHeal(ws, "assert", { REQUIRE_FILE: "package.json" }).status, 0);
+
+    // 10. If package.json is still missing after retry, assert fails loudly.
+    fs.rmSync(path.join(ws, "package.json"));
+    const assertFail = runHeal(ws, "assert", { REQUIRE_FILE: "package.json" });
+    assert.equal(assertFail.status, 1);
+    assert.match(assertFail.stderr, /Required file 'package\.json' is still missing/);
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test("actions/safe-checkout/heal.sh refuses to wipe when GITHUB_WORKSPACE is unset, mismatched, or resolves to HOME", () => {
+  const healScript = path.join(kitRoot, "actions/safe-checkout/heal.sh");
+  const tmpRoot = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "pk-safe-checkout-guard-")));
+  const baseEnv = isolatedGitEnv();
+
+  try {
+    const ws = path.join(tmpRoot, "workspace");
+    const other = path.join(tmpRoot, "other");
+    const homeLink = path.join(tmpRoot, "home-link");
+    fs.mkdirSync(ws);
+    fs.mkdirSync(other);
+    fs.symlinkSync(ws, homeLink);
+    const keepFile = path.join(ws, "keep.txt");
+    fs.writeFileSync(keepFile, "precious\n");
+
+    // 1. Unset GITHUB_WORKSPACE -> refuses wipe.
+    const envUnset = { ...baseEnv, CHECKOUT_OUTCOME: "failure" };
+    delete envUnset.GITHUB_WORKSPACE;
+    const unsetRes = spawnSync("bash", [healScript, "post"], { cwd: ws, env: envUnset, encoding: "utf8" });
+    assert.equal(unsetRes.status, 1);
+    assert.match(unsetRes.stderr, /GITHUB_WORKSPACE is unset or empty/);
+    assert.equal(fs.existsSync(keepFile), true, "files preserved when GITHUB_WORKSPACE is unset");
+
+    // 2. Mismatched GITHUB_WORKSPACE -> refuses wipe.
+    const mismatchRes = spawnSync("bash", [healScript, "post"], {
+      cwd: ws,
+      env: { ...baseEnv, GITHUB_WORKSPACE: other, CHECKOUT_OUTCOME: "failure" },
+      encoding: "utf8",
+    });
+    assert.equal(mismatchRes.status, 1);
+    assert.match(mismatchRes.stderr, /does not match GITHUB_WORKSPACE/);
+    assert.equal(fs.existsSync(keepFile), true, "files preserved when GITHUB_WORKSPACE mismatches cwd");
+
+    // 3. Symlinked HOME pointing to cwd (even when GITHUB_WORKSPACE matches cwd) -> refuses wipe.
+    const homeRes = spawnSync("bash", [healScript, "post"], {
+      cwd: ws,
+      env: { ...baseEnv, GITHUB_WORKSPACE: ws, HOME: homeLink, CHECKOUT_OUTCOME: "failure" },
+      encoding: "utf8",
+    });
+    assert.equal(homeRes.status, 1);
+    assert.match(homeRes.stderr, /Refusing to wipe unsafe directory/);
+    assert.equal(fs.existsSync(keepFile), true, "files preserved when symlinked HOME resolves to cwd");
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
 });
