@@ -8,7 +8,7 @@
 #
 #   jobs:
 #     check:
-#       uses: maxvyshniakov/package-kit/.github/workflows/verify.yml@v2.0.0
+#       uses: maxvyshniakov/package-kit/.github/workflows/verify.yml@v2.1.0
 #
 # The caller grants contents: read and packages: read.
 name: verify
@@ -77,11 +77,11 @@ jobs:
         env:
           VERIFIED_URL: ${{ inputs.verified-url }}
       - if: inputs.verified-url == ''
-        uses: maxvyshniakov/package-kit/actions/safe-checkout@v2.0.0
+        uses: maxvyshniakov/package-kit/actions/safe-checkout@v2.1.0
         with:
           fetch-depth: ${{ inputs.fetch-depth }}
       - if: inputs.verified-url == ''
-        uses: maxvyshniakov/package-kit/actions/setup-bun@v2.0.0
+        uses: maxvyshniakov/package-kit/actions/setup-bun@v2.1.0
       - if: inputs.verified-url == ''
         run: |
           if [ -z "${SLOTFATHER_LEASE:-}" ] && command -v slotfather >/dev/null 2>&1; then

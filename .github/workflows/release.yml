@@ -6,7 +6,7 @@
 #   jobs:
 #     dependency-release:
 #       needs: [check, browser]
-#       uses: maxvyshniakov/package-kit/.github/workflows/release.yml@v2.0.0
+#       uses: maxvyshniakov/package-kit/.github/workflows/release.yml@v2.1.0
 #       with:
 #         command: node scripts/publish-catalog-release.mjs
 #         enabled: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
@@ -53,11 +53,11 @@ jobs:
           echo "::error::A public repository must not run this workflow on a self-hosted runner: a pull request from a fork chooses the code it runs. Drop the runner input to use ubuntu-latest."
           exit 1
       - if: inputs.enabled
-        uses: maxvyshniakov/package-kit/actions/safe-checkout@v2.0.0
+        uses: maxvyshniakov/package-kit/actions/safe-checkout@v2.1.0
         with:
           fetch-depth: 0
       - if: inputs.enabled
-        uses: maxvyshniakov/package-kit/actions/setup-bun@v2.0.0
+        uses: maxvyshniakov/package-kit/actions/setup-bun@v2.1.0
       # Publishing builds the package (prepack): it runs under a lease, like every
       # heavy job here.
       - if: inputs.enabled

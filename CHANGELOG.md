@@ -4,6 +4,8 @@ Versions and release rules: [README.md](README.md#versioning).
 
 ## Unreleased
 
+## 2.1.0 - 2026-12-09
+
 ### Added
 
 - Add composite action `actions/safe-checkout` (used by `verify.yml`, `browser.yml`, `deploy-storybook.yml`, `release.yml`, and `update-package-kit.yml`) to heal stale `core.sparseCheckout` / `.git/info/sparse-checkout` / `skip-worktree` or corrupt Git state before checkout, assert `package.json` exists afterward, and wipe-and-retry checkout once before failing (#41).
