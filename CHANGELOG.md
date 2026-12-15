@@ -4,6 +4,10 @@ Versions and release rules: [README.md](README.md#versioning).
 
 ## Unreleased
 
+### Changed
+
+- `release-gate` now installs Playwright Chromium with `chrome-headless-shell` on macOS (`bunx playwright install chromium`, keeping `--no-shell` on non-macOS platforms), requires and wraps the matching headless shell alongside full Chromium, and probes software compositing on both binaries.
+
 ## 2.1.0 - 2026-12-09
 
 ### Added

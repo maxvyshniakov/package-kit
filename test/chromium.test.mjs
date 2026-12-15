@@ -7,6 +7,7 @@ import test from "node:test";
 import {
   SOFTWARE_SWITCHES,
   chromiumExecutables,
+  chromiumHeadlessShellFor,
   compositingStatus,
   defaultBrowsersPath,
   shadowBrowsers,
@@ -159,5 +160,40 @@ test("compositingStatus fails fast on signal death without retrying --no-sandbox
     );
   } finally {
     dir.cleanup();
+  }
+});
+
+test("chromiumHeadlessShellFor resolves the matching revision's headless shell on macOS and Linux, or undefined when absent", () => {
+  const legacyLinuxShell = "chromium_headless_shell-1200/chrome-linux/headless_shell";
+  const otherRevisionShell = "chromium_headless_shell-9999/chrome-headless-shell-mac-arm64/chrome-headless-shell";
+  const mac = browsersDirectory([macChromium, macShell, otherRevisionShell]);
+  const linux = browsersDirectory([linuxChromium, linuxShell]);
+  const legacy = browsersDirectory(["chromium-1200/chrome-linux/chrome", legacyLinuxShell]);
+  const noShell = browsersDirectory([macChromium, otherRevisionShell]);
+  try {
+    assert.equal(
+      chromiumHeadlessShellFor(path.join(mac.root, macChromium)),
+      path.join(mac.root, macShell),
+    );
+    assert.equal(
+      chromiumHeadlessShellFor(path.join(linux.root, linuxChromium)),
+      path.join(linux.root, linuxShell),
+    );
+    assert.equal(
+      chromiumHeadlessShellFor(path.join(legacy.root, "chromium-1200/chrome-linux/chrome")),
+      path.join(legacy.root, legacyLinuxShell),
+    );
+    assert.equal(
+      chromiumHeadlessShellFor(path.join(noShell.root, macChromium)),
+      undefined,
+      "ignores a headless shell from a different revision",
+    );
+    assert.equal(chromiumHeadlessShellFor("/usr/local/bin/chromium"), undefined);
+    assert.equal(chromiumHeadlessShellFor(undefined), undefined);
+  } finally {
+    mac.cleanup();
+    linux.cleanup();
+    legacy.cleanup();
+    noShell.cleanup();
   }
 });

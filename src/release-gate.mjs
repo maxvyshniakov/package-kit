@@ -27,7 +27,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-import { SOFTWARE_SWITCHES, compositingStatus, defaultBrowsersPath, playwrightChromium, shadowBrowsers, softwareCompositing } from "./chromium.mjs";
+import { SOFTWARE_SWITCHES, chromiumHeadlessShellFor, compositingStatus, defaultBrowsersPath, playwrightChromium, shadowBrowsers, softwareCompositing } from "./chromium.mjs";
 import { passedRecord, trapSignals, verifyCommands, withCommitWorktree } from "./commit-check.mjs";
 import { cleanEnvironment, commonGitDir, gitResult, gitRunner } from "./git.mjs";
 import { client as githubClient, repositoryOf } from "./github.mjs";
@@ -421,33 +421,75 @@ export const gateRecord = recordDir => passedRecord(recordDir, PASSED_RECORD, {
 });
 
 /**
+ * Arguments for `bunx playwright ...` when installing Chromium for the local
+ * release gate. On macOS (`darwin`), install both full Chromium and
+ * `chrome-headless-shell`; on other platforms keep `--no-shell` so Linux CI
+ * stays lean.
+ */
+export function playwrightInstallArgs(platform = process.platform) {
+  return platform === "darwin"
+    ? ["playwright", "install", "chromium"]
+    : ["playwright", "install", "--no-shell", "chromium"];
+}
+
+/**
  * Prepares Chromium with software compositing for a worktree: installs the
- * Chromium its Playwright pins (as browser.yml does), mirrors Playwright's
- * browsers directory with wrapped Chromium executables, and checks that the
- * wrapped browser composites in software. Undefined when the commit has no
+ * Chromium its Playwright pins (including `chrome-headless-shell` on macOS,
+ * `--no-shell` elsewhere as browser.yml does), mirrors Playwright's browsers
+ * directory with wrapped Chromium executables, and checks that the wrapped
+ * browser(s) composite in software. Undefined when the commit has no
  * Playwright.
  */
-export async function softwareChromium({ worktree, env, step }) {
-  if (!playwrightChromium(worktree, env)) return undefined;
-  if (await step("playwright", "bunx", ["playwright", "install", "--no-shell", "chromium"]) !== 0) throw new Error("bunx playwright install --no-shell chromium failed");
+export async function softwareChromium({
+  worktree,
+  env,
+  step,
+  platform = process.platform,
+  playwrightChromium: resolveChromium = playwrightChromium,
+  playwrightChromiumHeadlessShell: resolveHeadlessShell,
+  compositingStatus: probeStatus = compositingStatus,
+}) {
+  if (!resolveChromium(worktree, env)) return undefined;
+  const installArgs = playwrightInstallArgs(platform);
+  if (await step("playwright", "bunx", installArgs) !== 0) throw new Error(`bunx ${installArgs.join(" ")} failed`);
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "package-kit-gate-chromium-"));
   const mirror = path.join(dir, "ms-playwright");
   const log = path.join(dir, "launches");
   fs.writeFileSync(log, "");
   const cleanup = () => fs.rmSync(dir, { recursive: true, force: true });
   try {
-    const wrapped = shadowBrowsers(defaultBrowsersPath(env), mirror, { switches: SOFTWARE_SWITCHES, log });
-    const executable = playwrightChromium(worktree, { ...env, PLAYWRIGHT_BROWSERS_PATH: mirror });
+    const wrapped = shadowBrowsers(defaultBrowsersPath(env, { platform }), mirror, { switches: SOFTWARE_SWITCHES, log });
+    const mirrorEnv = { ...env, PLAYWRIGHT_BROWSERS_PATH: mirror };
+    const executable = resolveChromium(worktree, mirrorEnv);
     if (!wrapped.some(({ wrapper }) => wrapper === executable)) throw new Error(`Playwright's Chromium ${executable} is not one the gate wrapped; is it installed?`);
-    const status = await compositingStatus(executable);
+    const status = await probeStatus(executable, { platform });
     if (!softwareCompositing(status)) {
       throw new Error(`Chromium with ${SOFTWARE_SWITCHES.join(" ")} still composites on the GPU (gpu_compositing ${status.gpu_compositing})`);
+    }
+    const summarize = (exe, featureStatus) =>
+      `${path.relative(mirror, exe).split(path.sep)[0]} with ${SOFTWARE_SWITCHES.join(" ")}: gpu_compositing ${featureStatus.gpu_compositing}, rasterization ${featureStatus.rasterization}`;
+    const summaries = [summarize(executable, status)];
+    if (platform === "darwin") {
+      const shellExecutable = resolveHeadlessShell
+        ? resolveHeadlessShell(worktree, mirrorEnv)
+        : chromiumHeadlessShellFor(executable);
+      if (!shellExecutable) {
+        throw new Error(`Playwright's Chromium headless shell was not found after \`bunx ${installArgs.join(" ")}\` (expected sibling of ${executable})`);
+      }
+      if (!wrapped.some(({ wrapper }) => wrapper === shellExecutable)) {
+        throw new Error(`Playwright's Chromium headless shell ${shellExecutable} is not one the gate wrapped; is it installed?`);
+      }
+      const shellStatus = await probeStatus(shellExecutable, { platform });
+      if (!softwareCompositing(shellStatus)) {
+        throw new Error(`Chromium headless shell with ${SOFTWARE_SWITCHES.join(" ")} still composites on the GPU (gpu_compositing ${shellStatus.gpu_compositing})`);
+      }
+      summaries.push(summarize(shellExecutable, shellStatus));
     }
     const count = () => fs.readFileSync(log, "utf8").split("\n").filter(Boolean).length;
     const baseline = count();
     return {
       env: { PLAYWRIGHT_BROWSERS_PATH: mirror, PACKAGE_KIT_CHROMIUM_SWITCHES: SOFTWARE_SWITCHES.join(" ") },
-      summary: `${path.relative(mirror, executable).split(path.sep)[0]} with ${SOFTWARE_SWITCHES.join(" ")}: gpu_compositing ${status.gpu_compositing}, rasterization ${status.rasterization}`,
+      summary: summaries.join("; "),
       launches: () => count() - baseline,
       cleanup,
     };
@@ -658,7 +700,7 @@ export async function runReleaseGate(config, args = [], deps = {}) {
         try {
           commands = await verifyCommands(worktree);
           if (!commands.release) throw new Error(`${short} has no verify script: nothing to gate`);
-          chromium = await prepareChromium({ worktree, env: stepEnv, step });
+          chromium = await prepareChromium({ worktree, env: stepEnv, step, platform });
           if (chromium) {
             stepEnv = { ...stepEnv, ...chromium.env };
             say(`\nrelease-gate: Chromium for every check: ${chromium.summary}\n`);

@@ -132,6 +132,40 @@ if (pw) console.log(pw.chromium.executablePath());`;
   return result.stdout.trim() || undefined;
 }
 
+/**
+ * Given a Playwright full-Chromium executable path
+ * (`<browsersDir>/chromium-<rev>/...`), resolves the matching sibling
+ * `chromium_headless_shell-<rev>` executable (`chrome-headless-shell` or
+ * `headless_shell`) if installed; otherwise returns undefined.
+ */
+export function chromiumHeadlessShellFor(chromiumExecutable) {
+  if (!chromiumExecutable) return undefined;
+  let dir = path.dirname(chromiumExecutable);
+  let browsersDir;
+  let revision;
+  while (true) {
+    const base = path.basename(dir);
+    const match = /^chromium-(.+)$/.exec(base);
+    if (match) {
+      browsersDir = path.dirname(dir);
+      revision = match[1];
+      break;
+    }
+    const parent = path.dirname(dir);
+    if (parent === dir) return undefined;
+    dir = parent;
+  }
+  const shellRoot = path.join(browsersDir, `chromium_headless_shell-${revision}`);
+  for (const platform of children(shellRoot).sort()) {
+    const platformDir = path.join(shellRoot, platform);
+    for (const name of ["chrome-headless-shell", "headless_shell"]) {
+      const candidate = path.join(platformDir, name);
+      if (isFile(candidate)) return candidate;
+    }
+  }
+  return undefined;
+}
+
 const LINUX_SANDBOX_ERROR = /No usable sandbox|SUID sandbox helper|unprivileged user namespaces/i;
 
 function shortTmpDir(platform = process.platform) {

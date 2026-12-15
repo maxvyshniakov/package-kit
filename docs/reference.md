@@ -441,12 +441,14 @@ bun run release:publish
 
 1. the Bun floor, package-kit drift against the target commit's `bun.lock`/`package.json` (refusing when the loaded kit is older than the target pin, warning on other drift), and the token, before any install;
 2. a clean temporary worktree of the exact commit and `bun install --frozen-lockfile`;
-3. when the commit has Playwright: `bunx playwright install --no-shell chromium` (as `browser.yml` does), then a mirror
-   of Playwright's browsers directory in which every Chromium executable starts the real one with `--disable-gpu`.
-   Every check that starts Playwright's Chromium (Playwright's `launch`, agent-browser behind a repository's wrapper,
-   a check's own `chromium.launch`) runs through it, because the gate points `PLAYWRIGHT_BROWSERS_PATH` at the mirror.
-   Before the checks, the gate asks the wrapped Chromium (DevTools `SystemInfo.getInfo`) and stops unless it reports
-   `gpu_compositing: disabled_software`; on a Mac the same Chromium reports `enabled` (Metal) without the switch.
+3. when the commit has Playwright: installs pinned Chromium (`bunx playwright install chromium` on macOS so both full
+   Chromium and `chrome-headless-shell` are present, `bunx playwright install --no-shell chromium` elsewhere as
+   `browser.yml` does), then creates a mirror of Playwright's browsers directory in which every Chromium executable
+   starts the real one with `--disable-gpu`. Every check that starts Playwright's Chromium (Playwright's `launch`,
+   agent-browser behind a repository's wrapper, a check's own `chromium.launch`) runs through it, because the gate
+   points `PLAYWRIGHT_BROWSERS_PATH` at the mirror. Before the checks, the gate asks the wrapped Chromium (and on macOS
+   the wrapped `chrome-headless-shell` too) via DevTools `SystemInfo.getInfo` and stops unless it reports
+   `gpu_compositing: disabled_software`; on a Mac full Chromium reports `enabled` (Metal) without the switch.
    `PACKAGE_KIT_CHROMIUM_SWITCHES` names the switches for a runner that starts a browser of its own;
 4. `bun run verify -- --release`;
 5. the browser verification leg (`bun run verify:browser` — with `-- --release` for kit/script verify wrappers — or `release.browser` in `package-kit.config.mjs`). The gate fails if that starts no

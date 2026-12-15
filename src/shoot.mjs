@@ -146,6 +146,8 @@ export async function launchBrowser(name, { playwright, playwrightVersion: versi
   if (name === "safari") return (launchSafari ?? (await import("./safari.mjs")).launchSafari)();
   if (!browserNames.includes(name)) throw new Error(`Unknown browser ${name}; use ${browserNames.join(", ")}`);
   const engines = typeof playwright === "function" ? playwright() : playwright;
+  // Deliberately keeps full Chromium (`channel: "chromium"`) on all platforms:
+  // shoot launches once per run and prioritizes exact full-Chrome screenshot fidelity.
   if (name === "chromium") return engines.chromium.launch({ channel: "chromium" });
   if (name === "firefox") {
     const installed = typeof version === "function" ? version() : version;

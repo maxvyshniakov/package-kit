@@ -16,10 +16,12 @@ import {
   localContext,
   localContexts,
   parseFailedSteps,
+  playwrightInstallArgs,
   publishGatePlan,
   readGateState,
   releaseGate,
   runReleaseGate,
+  softwareChromium,
   statusDescription,
   validateRetryState,
 } from "../src/release-gate.mjs";
@@ -749,5 +751,138 @@ test("release-gate skips 2.0 migrate --check on commits pinned to package-kit 1.
     assert.doesNotMatch(output, /failed package-kit migrate --check/);
   } finally {
     fixture.cleanup();
+  }
+});
+
+test("playwrightInstallArgs omits --no-shell on darwin and keeps --no-shell on non-darwin", () => {
+  assert.deepEqual(playwrightInstallArgs("darwin"), ["playwright", "install", "chromium"]);
+  assert.deepEqual(playwrightInstallArgs("linux"), ["playwright", "install", "--no-shell", "chromium"]);
+  assert.deepEqual(playwrightInstallArgs("win32"), ["playwright", "install", "--no-shell", "chromium"]);
+});
+
+test("softwareChromium installs with headless shell on darwin, probes both binaries, and counts launches of either", async () => {
+  const macChromium = "chromium-1259/chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing";
+  const macShell = "chromium_headless_shell-1259/chrome-headless-shell-mac-arm64/chrome-headless-shell";
+  const echoArgs = '#!/bin/sh\nprintf "%s\\n" "$@"\n';
+  const browsers = tempRepository({ [macChromium]: echoArgs, [macShell]: echoArgs });
+  for (const file of [macChromium, macShell]) fs.chmodSync(path.join(browsers.root, file), 0o755);
+  const steps = [];
+  const probed = [];
+  let prepared;
+  try {
+    prepared = await softwareChromium({
+      worktree: browsers.root,
+      env: { PLAYWRIGHT_BROWSERS_PATH: browsers.root },
+      platform: "darwin",
+      step: async (label, file, args) => {
+        steps.push([label, file, args]);
+        return 0;
+      },
+      playwrightChromium: (_cwd, env) => path.join(env.PLAYWRIGHT_BROWSERS_PATH, macChromium),
+      compositingStatus: async executable => {
+        probed.push(executable);
+        // Simulate a probe launch through the wrapper so baseline counting is exercised.
+        const res = spawnSync(executable, ["--headless", "about:blank"], { encoding: "utf8" });
+        assert.equal(res.status, 0, res.stderr);
+        return { gpu_compositing: "disabled_software", rasterization: "disabled_software" };
+      },
+    });
+    assert.deepEqual(steps, [["playwright", "bunx", ["playwright", "install", "chromium"]]]);
+    assert.equal(probed.length, 2, "probes both full Chromium and chrome-headless-shell on darwin");
+    assert.equal(probed[0], path.join(prepared.env.PLAYWRIGHT_BROWSERS_PATH, macChromium));
+    assert.equal(probed[1], path.join(prepared.env.PLAYWRIGHT_BROWSERS_PATH, macShell));
+    assert.match(prepared.summary, /chromium-1259 with --disable-gpu: gpu_compositing disabled_software/);
+    assert.match(prepared.summary, /chromium_headless_shell-1259 with --disable-gpu: gpu_compositing disabled_software/);
+    // Baseline excludes the probe launches; subsequent launches of either wrapped binary count.
+    assert.equal(prepared.launches(), 0);
+    assert.equal(spawnSync(path.join(prepared.env.PLAYWRIGHT_BROWSERS_PATH, macShell), ["about:blank"]).status, 0);
+    assert.equal(prepared.launches(), 1);
+    assert.equal(spawnSync(path.join(prepared.env.PLAYWRIGHT_BROWSERS_PATH, macChromium), ["about:blank"]).status, 0);
+    assert.equal(prepared.launches(), 2);
+  } finally {
+    prepared?.cleanup();
+    browsers.cleanup();
+  }
+});
+
+test("softwareChromium on darwin rejects when chrome-headless-shell still composites on the GPU", async () => {
+  const macChromium = "chromium-1259/chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing";
+  const macShell = "chromium_headless_shell-1259/chrome-headless-shell-mac-arm64/chrome-headless-shell";
+  const echoArgs = '#!/bin/sh\nexit 0\n';
+  const browsers = tempRepository({ [macChromium]: echoArgs, [macShell]: echoArgs });
+  for (const file of [macChromium, macShell]) fs.chmodSync(path.join(browsers.root, file), 0o755);
+  try {
+    await assert.rejects(
+      softwareChromium({
+        worktree: browsers.root,
+        env: { PLAYWRIGHT_BROWSERS_PATH: browsers.root },
+        platform: "darwin",
+        step: async () => 0,
+        playwrightChromium: (_cwd, env) => path.join(env.PLAYWRIGHT_BROWSERS_PATH, macChromium),
+        compositingStatus: async executable => (
+          executable.includes("chromium_headless_shell")
+            ? { gpu_compositing: "enabled", rasterization: "enabled" }
+            : { gpu_compositing: "disabled_software", rasterization: "disabled_software" }
+        ),
+      }),
+      /Chromium headless shell with --disable-gpu still composites on the GPU \(gpu_compositing enabled\)/,
+    );
+  } finally {
+    browsers.cleanup();
+  }
+});
+
+test("softwareChromium on linux keeps --no-shell and only probes full Chromium", async () => {
+  const linuxChromium = "chromium-1259/chrome-linux64/chrome";
+  const linuxShell = "chromium_headless_shell-1259/chrome-headless-shell-linux64/chrome-headless-shell";
+  const echoArgs = '#!/bin/sh\nexit 0\n';
+  const browsers = tempRepository({ [linuxChromium]: echoArgs, [linuxShell]: echoArgs });
+  for (const file of [linuxChromium, linuxShell]) fs.chmodSync(path.join(browsers.root, file), 0o755);
+  const steps = [];
+  const probed = [];
+  let prepared;
+  try {
+    prepared = await softwareChromium({
+      worktree: browsers.root,
+      env: { PLAYWRIGHT_BROWSERS_PATH: browsers.root },
+      platform: "linux",
+      step: async (label, file, args) => {
+        steps.push([label, file, args]);
+        return 0;
+      },
+      playwrightChromium: (_cwd, env) => path.join(env.PLAYWRIGHT_BROWSERS_PATH, linuxChromium),
+      compositingStatus: async executable => {
+        probed.push(executable);
+        return { gpu_compositing: "disabled_software", rasterization: "disabled_software" };
+      },
+    });
+    assert.deepEqual(steps, [["playwright", "bunx", ["playwright", "install", "--no-shell", "chromium"]]]);
+    assert.deepEqual(probed, [path.join(prepared.env.PLAYWRIGHT_BROWSERS_PATH, linuxChromium)]);
+    assert.doesNotMatch(prepared.summary, /chromium_headless_shell/);
+  } finally {
+    prepared?.cleanup();
+    browsers.cleanup();
+  }
+});
+
+test("softwareChromium on darwin rejects when chrome-headless-shell is missing after install", async () => {
+  const macChromium = "chromium-1259/chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing";
+  const echoArgs = '#!/bin/sh\nexit 0\n';
+  const browsers = tempRepository({ [macChromium]: echoArgs });
+  fs.chmodSync(path.join(browsers.root, macChromium), 0o755);
+  try {
+    await assert.rejects(
+      softwareChromium({
+        worktree: browsers.root,
+        env: { PLAYWRIGHT_BROWSERS_PATH: browsers.root },
+        platform: "darwin",
+        step: async () => 0,
+        playwrightChromium: (_cwd, env) => path.join(env.PLAYWRIGHT_BROWSERS_PATH, macChromium),
+        compositingStatus: async () => ({ gpu_compositing: "disabled_software", rasterization: "disabled_software" }),
+      }),
+      /Chromium headless shell was not found/,
+    );
+  } finally {
+    browsers.cleanup();
   }
 });
