@@ -8,7 +8,7 @@ import { compareVersions } from "./semver.mjs";
 export const KIT_VERSION = JSON.parse(fs.readFileSync(fileURLToPath(new URL("../package.json", import.meta.url)), "utf8")).version;
 
 // The oldest Bun package-kit supports; the workflows pin the same version.
-export const BUN_VERSION = "1.4.4";
+export const BUN_VERSION = "1.5.0";
 
 export function compareBunVersions(a, b) {
   return compareVersions(a, b, { lenient: true });

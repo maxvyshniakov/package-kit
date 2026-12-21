@@ -4,6 +4,11 @@ Versions and release rules: [README.md](README.md#versioning).
 
 ## Unreleased
 
+### Changed
+
+- Raise the Bun toolchain floor (`BUN_VERSION`, `actions/setup-bun`, `packageManager`, `engines.bun`) from `1.4.4` to `1.5.0`.
+- Update `actions/npm-publish` to `actions/setup-node@v7.2.0` with default `node-version: "26"` (Node 26 LTS).
+
 ## 2.1.1 - 2026-12-15
 
 ### Changed

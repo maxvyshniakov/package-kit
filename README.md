@@ -61,7 +61,7 @@ A lane registration does not reserve machine capacity.
 
 ## Requirements and availability
 
-- Node.js 22 or newer, Bun 1.4.4 or newer, Git, and macOS/Linux with POSIX process tools (`sh`, `ps`).
+- Node.js 22 or newer, Bun 1.5.0 or newer, Git, and macOS/Linux with POSIX process tools (`sh`, `ps`).
 - The GitHub CLI (`gh`) for GitHub-backed release commands; local verification can run without it.
 - GitHub authentication for GitHub Packages, remote release gates, publishing and notifications.
 - Playwright and browser system dependencies only for features that use them. Native Safari automation requires macOS.

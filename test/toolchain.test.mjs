@@ -18,11 +18,11 @@ test("toolchain exports KIT_VERSION, BUN_VERSION and Bun comparison, re-exported
   assert.equal(INDEX_BUN_VERSION, BUN_VERSION);
   assert.equal(tokenBunTooOld, bunTooOld);
 
-  assert.ok(compareBunVersions("1.3.14", "1.4.4") < 0);
-  assert.equal(compareBunVersions("1.4.4", "1.4.4"), 0);
-  assert.ok(compareBunVersions("1.4.5-canary.1", "1.4.4") > 0);
-  assert.match(bunTooOld("1.3.14"), /predates 1\.4\.4/);
-  assert.equal(bunTooOld("1.4.4"), undefined);
+  assert.ok(compareBunVersions("1.3.14", "1.5.0") < 0);
+  assert.equal(compareBunVersions("1.5.0", "1.5.0"), 0);
+  assert.ok(compareBunVersions("1.5.1-canary.1", "1.5.0") > 0);
+  assert.match(bunTooOld("1.4.4"), /predates 1\.5\.0/);
+  assert.equal(bunTooOld("1.5.0"), undefined);
   assert.match(bunTooOld(undefined), /not on PATH/);
 });
 

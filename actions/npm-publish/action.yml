@@ -11,7 +11,7 @@ inputs:
     default: bun run release:publish
   node-version:
     description: Node to install.
-    default: "24"
+    default: "26"
   npm-version:
     description: npm to install; 11.5.1 or newer.
     default: "11.19.1"
@@ -28,7 +28,7 @@ runs:
   using: composite
   steps:
     # No registry-url: an .npmrc with a token would stand in for trusted publishing.
-    - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+    - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
       with:
         node-version: ${{ inputs.node-version }}
     - shell: bash

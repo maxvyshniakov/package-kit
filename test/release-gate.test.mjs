@@ -169,7 +169,7 @@ function gateFixture({ verifyExit = "0", browserExit, browser = false, historica
   const quote = value => `'${value.replaceAll("'", "'\\''")}'`;
   fs.writeFileSync(path.join(bin, "bun"), bunBody ? bunBody(log, quote) : `#!/bin/sh
 case "$1" in
-  --version) echo 1.4.4 ;;
+  --version) echo 1.5.0 ;;
   install) printf "install %s %s\\n" "$*" "$GITHUB_TOKEN" >> ${quote(log)}; echo installed ;;
   run) shift; printf "run %s %s\\n" "$*" "$PLAYWRIGHT_BROWSERS_PATH" >> ${quote(log)}; echo "verify output $*"; case "$*" in *--browser*|*verify:browser*) exit \${BROWSER_EXIT:-$VERIFY_EXIT} ;; *) exit $VERIFY_EXIT ;; esac ;;
 esac
@@ -539,7 +539,7 @@ test("release-gate records failed state and --rerun-failed skips passed legs and
     browser: true,
     bunBody: (log, quote) => `#!/bin/sh
 case "$1" in
-  --version) echo 1.4.4 ;;
+  --version) echo 1.5.0 ;;
   install) printf "install %s\\n" "$*" >> ${quote(log)}; echo installed ;;
   run)
     shift
@@ -678,7 +678,7 @@ test("release-gate keeps the tail of long leg output so failed step summaries pa
     browser: true,
     bunBody: (log, quote) => `#!/bin/sh
 case "$1" in
-  --version) echo 1.4.4 ;;
+  --version) echo 1.5.0 ;;
   install) printf "install %s\\n" "$*" >> ${quote(log)} ;;
   run)
     shift

@@ -113,7 +113,7 @@ The keys are `CONFIG_KEYS` and `NOTIFY_KEYS` in `src/config.mjs`; a test keeps t
 | `hooks install` | `prepare`: points `core.hooksPath` at `.githooks`, unless someone set another path or `CI` is set. |
 | `hooks sync` | Writes `.githooks/commit-msg` when `changelog.paths` is configured (`hooks.managed` can opt out with `[]`). Never replaces a repository's own `commit-msg` or Lanefather-managed hooks (`pre-push`, `reference-transaction`). |
 | `hooks check` / `hooks status` | The tracked managed `commit-msg` hook matches the kit / Git would run every tracked hook. |
-| `check` | `hooks check`. Every `maxvyshniakov/package-kit/...@` reference in `.github/workflows` names the installed version. `packageManager` names `bun@1.4.4`. |
+| `check` | `hooks check`. Every `maxvyshniakov/package-kit/...@` reference in `.github/workflows` names the installed version. `packageManager` names `bun@1.5.0`. |
 | `migrate --check` / `migrate --sync` | `--check`: fails on stale `package-kit@1` references in `AGENTS.md` and `docs/agents/**`, consumer `scripts/run-leased.mjs` drifting from the shipped `templates/run-leased.mjs`, or missing explicit `release.slots` / unleased browser verification scripts. `--sync`: copies `templates/run-leased.mjs` to `scripts/run-leased.mjs`. Also enforced pre-flight by `release-gate`. |
 | `check-changelogs [--release]` | Changelog format (including one `### <Heading>` of each kind per release, and rejecting `- Breaking:` outside `### Breaking`), version agreement (`package.json`, the newest release, `bun.lock`, quick start archives) and peer ranges. `--release`: no unreleased entries. |
 | `check-changelog-entries <base>..<head>` | The [changelog-entry guard](#changelog-entries) on every commit of the range. Without `changelog.paths`, nothing. |
@@ -631,7 +631,7 @@ jobs:
 | `browser.yml` | `checks` (JSON list of `{name, run}`), `build`, `playwright` (true), `slots` (`all`: the build and every check lease them together), `slot-wait` (0), `runner`, `timeout-minutes` (45: the wait, the build and every check), `verified-url`, `junit`, `junit-artifact` |
 | `deploy-storybook.yml` | `url`, `needs` (the caller's `toJSON(needs)`, for `package-kit ci-gate`; default `{}`), `environment` (`storybook`), `runner`, `slots` (`all`, for the builds and `storybook:prepare-deploy`), `slot-wait` (0), `timeout-minutes` (30); `STORYBOOK_CLOUDFLARE_API_TOKEN` from that environment, with `secrets: inherit` |
 | `release.yml` | `command` (`bun run release:publish`), `enabled` (true), `slots` (`all`), `slot-wait` (0), `runner`, `timeout-minutes` (30); the caller grants `contents: write`, `packages: write` |
-| `actions/npm-publish` (an action, in the caller's own job) | `command` (`bun run release:publish`), `node-version` (24), `npm-version` (11.19.1; 11.5.1 or newer), `slots` (`all`), `slot-wait` (0), `token`; the job grants `contents: write`, `id-token: write`. See [publishing to npmjs.org](#publishing-to-npmjsorg) |
+| `actions/npm-publish` (an action, in the caller's own job) | `command` (`bun run release:publish`), `node-version` (26), `npm-version` (11.19.1; 11.5.1 or newer), `slots` (`all`), `slot-wait` (0), `token`; the job grants `contents: write`, `id-token: write`. See [publishing to npmjs.org](#publishing-to-npmjsorg) |
 | `actions/safe-checkout` (an action, used by every reusable checkout workflow) | `ref` (default), `fetch-depth` (`1`), `persist-credentials` (`true`), `token`, `require-file` (`package.json`); unsets `core.sparseCheckout`, removes `.git/info/sparse-checkout`, wipes corrupt/stale workspaces before checkout, and asserts `require-file` exists after checkout with one clean wipe-and-retry before failing |
 | `verified-tree.yml` | `plans` (required), `branches` (`["main", "dev"]`), `depth` (100), `force` (false), `platform` (the lookup runner's), `runner`; outputs `urls`, `tree`, `platform`; the caller grants `contents: read`, `checks: read`, `statuses: read`, `actions: read` to this job |
 | `update-package-kit.yml` | `version` (required `x.y.z`), `branch` (default repository branch), `verify` (`bun run verify`), `runner`; optional secret `token` (PAT/App token for pushing workflow edits or bypassing branch rules); bumps `@maxvyshniakov/package-kit` and workflow `@vX.Y.Z` refs, runs `package-kit hooks sync` when managed hooks are present, commits with `Changelog: none`, runs verify, and pushes directly when green or opens a pull request on failure (`release-npm.yml` dispatches `package-kit-released` when `vars.PACKAGE_KIT_CONSUMERS` and `secrets.DISPATCH_TOKEN` are set) |
@@ -721,7 +721,7 @@ its checks) and `deploy / Publish private Storybook`.
 
 A cancelled run counts as failed for `publish` under gate `ci`, so `cancel-in-progress` covers pull requests only.
 
-`actions/setup-bun` installs Bun 1.4.4, then runs `bun install --frozen-lockfile` with `token`.
+`actions/setup-bun` installs Bun 1.5.0, then runs `bun install --frozen-lockfile` with `token`.
 Jobs that do not use a reusable workflow call it directly:
 `uses: maxvyshniakov/package-kit/actions/setup-bun@v2.1.1`.
 

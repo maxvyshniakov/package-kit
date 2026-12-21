@@ -9,7 +9,7 @@ For a pull request:
 - Keep the kit free of runtime dependencies; it uses Node's standard library.
 - Add a focused test under `test/` for a behavior change, and an entry under `## Unreleased` in
   [CHANGELOG.md](CHANGELOG.md) for anything a consumer would notice.
-- Run `bun install` and `bun run verify` (Node 22+, Bun 1.4.4+). The upstream-hook comparison is skipped without a
+- Run `bun install` and `bun run verify` (Node 22+, Bun 1.5.0+). The upstream-hook comparison is skipped without a
   Lanefather checkout, and Slotfather is optional.
 
 Security reports go through [SECURITY.md](SECURITY.md), not issues. Contributions are licensed under the

@@ -165,11 +165,11 @@ test("GITHUB_TOKEN wins over gh auth token, which fills in when it is unset", ()
   assert.deepEqual(resolveToken({}, () => undefined), { token: undefined });
 });
 
-test("Bun older than 1.4.4 is refused", () => {
-  assert.match(bunTooOld("1.3.14"), /predates 1.4.4/);
-  assert.equal(bunTooOld("1.4.4"), undefined);
+test("Bun older than 1.5.0 is refused", () => {
+  assert.match(bunTooOld("1.4.4"), /predates 1\.5\.0/);
+  assert.equal(bunTooOld("1.5.0"), undefined);
   assert.equal(bunTooOld("1.10.0"), undefined);
-  assert.equal(bunTooOld("1.4.5-canary.1"), undefined);
+  assert.equal(bunTooOld("1.5.1-canary.1"), undefined);
   assert.match(bunTooOld(undefined), /not on PATH/);
 });
 
