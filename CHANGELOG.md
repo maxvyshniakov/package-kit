@@ -4,6 +4,8 @@ Versions and release rules: [README.md](README.md#versioning).
 
 ## Unreleased
 
+## 2.2.0 - 2026-12-21
+
 ### Changed
 
 - Raise the Bun toolchain floor (`BUN_VERSION`, `actions/setup-bun`, `packageManager`, `engines.bun`) from `1.4.4` to `1.5.0`.

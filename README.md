@@ -218,7 +218,7 @@ runner before anything is checked out:
 ```yaml
 jobs:
   check:
-    uses: maxvyshniakov/package-kit/.github/workflows/verify.yml@v2.1.1
+    uses: maxvyshniakov/package-kit/.github/workflows/verify.yml@v2.2.0
     permissions:
       contents: read
       packages: read
