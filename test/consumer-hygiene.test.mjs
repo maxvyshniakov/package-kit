@@ -309,3 +309,20 @@ test("--reason= takes a text that starts with --", () => {
   assert.throws(() => parseHygieneArgs(["--init", "--reason", "--update"]), /--reason requires a text/);
   assert.throws(() => parseHygieneArgs(["--init", "--reason= "]), /--reason requires a text/);
 });
+
+test("a consumer baseline entry raised above the base fails the check and --update, which leaves the file alone", t => {
+  const repo = repository(t, { "src/legacy.css": ".a { top: 0 !important; }\n" });
+  assert.equal(run(repo.root, ["--init", "--reason", "Predates the rule."]).code, 0);
+  repo.commit();
+
+  const raised = repo.baseline();
+  raised.rules["package-override"]["src/legacy.css"] = 2;
+  const text = JSON.stringify(raised);
+  repo.write({ "src/legacy.css": ".a { top: 0 !important; left: 0 !important; }\n", [BASELINE]: text });
+  for (const args of [[], ["--update"]]) {
+    const result = run(repo.root, args);
+    assert.equal(result.code, 1);
+    assert.match(result.err, /raises package-override for src\/legacy\.css to 2 \(the base has 1\)/);
+    assert.equal(fs.readFileSync(path.join(repo.root, BASELINE), "utf8"), text);
+  }
+});
