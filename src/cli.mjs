@@ -7,8 +7,9 @@ const USAGE = `Usage: package-kit <command>
   shoot <story id filter...> [<storybook url>|--url=] [--theme=light,dark] [--width=1280,375]
         [--browser=chromium,firefox,webkit,safari] [--out=<dir>] [--viewport]
                                    screenshot Storybook stories, under a lease of shoot.slots
-  test-hygiene [--init|--update] [--base REF] [--warn-lowered]
-                                   shrink-only test rules: fixed sleeps, timing assertions, UI/CSS/DOM/console/mock rules
+  test-hygiene [--init [--reason TEXT]|--update] [--base REF] [--warn-lowered]
+                                   shrink-only test rules: fixed sleeps, timing assertions, UI/CSS/DOM/console/mock rules;
+                                   consumer rules: eslint-disable without a reason, unmarked package overrides
   hooks <install|sync|check|status>
                                    manage the package-specific commit-msg changelog guard
   check                            managed hooks, workflow references and packageManager match the kit

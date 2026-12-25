@@ -4,6 +4,14 @@ Versions and release rules: [README.md](README.md#versioning).
 
 ## Unreleased
 
+### Added
+
+- `test-hygiene`: add opt-in consumer rules (`testHygiene.consumer: true`) over application sources: `eslint-disable-reason` flags `eslint-disable*` comments without `-- <reason>`, and `package-override` flags `[data-slot=...]` selectors, private package custom properties (`--sk-*`) and `!important` unless marked `UPSTREAM(owner/repo#N)` for a third-party package. Existing findings go into a shrink-only `consumer-hygiene-baseline.json` that requires a reason per rule (`--init --reason "<why>"`); `publicHooks`, `privateProperties`, `ownedOwners`, `consumerFiles`, `consumerExclude` and `consumerBaseline` configure them (#44).
+
+### Fixed
+
+- `test-hygiene`: read JSX as JSX in the extra test rules: multi-line attributes, text with apostrophes, slashes or URLs, and tags told from TypeScript generics no longer hide or invent findings on the rest of the line. `maskJs` also returns `strings` and `literals` (#44).
+
 ## 2.2.0 - 2026-12-21
 
 ### Changed

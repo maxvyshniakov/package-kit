@@ -60,6 +60,8 @@ export const CONFIG_KEYS = {
   testHygiene: [
     "baseline", "extraBaseline", "tests", "exclude", "perfSuite",
     "browserChecks", "browserExclude", "mockAdapters", "rules", "ui",
+    "consumer", "consumerBaseline", "consumerFiles", "consumerExclude",
+    "publicHooks", "privateProperties", "ownedOwners",
   ],
 };
 

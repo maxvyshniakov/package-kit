@@ -2,247 +2,240 @@
 
 const REGEX_KEYWORDS = new Set([
   "return", "case", "in", "of", "typeof", "void", "delete",
-  "throw", "new", "yield", "await", "else", "do", "instanceof",
+  "throw", "new", "yield", "await", "else", "do", "instanceof", "default",
 ]);
 const REGEX_AFTER_PUNCT = new Set(["(", "[", ",", ";", ":", "=", "?", "&", "|", "^", "~", "+", "-", "*", "%"]);
 
 export const escapeRe = value => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
+// A JSX tag opens where an expression may start: `<name` or `<>`. `<T extends X>` is a generic.
+const TAG_OPEN = /<(?:([A-Za-z_$][\w$.:-]*)(?!\s+extends\b(?!\s*=))|(?=>))/y;
+const TAG_CLOSE = /<\/\s*([\w$.:-]*)\s*>/y;
+const matchAt = (re, text, index) => { re.lastIndex = index; return re.exec(text); };
+
 /**
- * Return two same-length strings with exact line/column preservation:
- * - `noComments`: comments replaced with spaces (strings, templates, and regexes intact).
- * - `codeOnly`: comments AND string/template/regex literal contents replaced with spaces.
+ * Return three same-length strings with exact line/column preservation, and the string literals' spans:
+ * - `noComments`: comments replaced with spaces (strings, templates, regexes and JSX text intact).
+ * - `codeOnly`: comments, JSX text AND string/template/regex literal contents replaced with spaces.
+ * - `strings`: only string and template literals (JSX attributes included), delimiters kept; all else is spaces.
+ * - `literals`: `{ start, end }` of every string and template literal, delimiters included.
  *
- * Handles JSX text apostrophes (stops `'..."` at unescaped `\n`), JSX tags (`</Tag>`, `<Comp />`),
- * TypeScript non-null assertions (`width! / 2`), postfix `++/--` (`count++ / 2`), and `.keyword / 2`.
+ * Tracks JSX tags, attributes and text on a stack of modes. What looks like a tag but turns out to be a generic
+ * or a cast (an unexpected character, no closing tag) is rewound and read as code. A quoted JS string stops at an
+ * unescaped `\n`, so a stray quote never blanks the file. Regexes are told from division by the token before:
+ * TypeScript non-null assertions (`width! / 2`), postfix `++/--` (`count++ / 2`), and `.keyword / 2` divide.
  */
 export function maskJs(text) {
   const n = text.length;
   const noComments = [];
   const codeOnly = [];
-  const templateBraceDepths = [];
+  const strings = [];
+  const literals = [];
+
+  // Modes: `js` (depth: its open braces), `template` (start), `tag` and `text` (name, start: the tag's `<`).
+  const stack = [{ mode: "js", depth: 0 }];
+  const notTags = new Set();
 
   let canStartRegex = true;
   let prevWasDot = false;
+  let i = 0;
 
   const blank = ch => (ch === "\n" ? "\n" : " ");
+  const code = (count = 1) => {
+    for (; count > 0 && i < n; count--, i++) { noComments[i] = codeOnly[i] = text[i]; strings[i] = blank(text[i]); }
+  };
+  const comment = count => {
+    for (; count > 0 && i < n; count--, i++) noComments[i] = codeOnly[i] = strings[i] = blank(text[i]);
+  };
+  const delimiter = (count = 1) => {
+    for (; count > 0 && i < n; count--, i++) noComments[i] = codeOnly[i] = strings[i] = text[i];
+  };
+  const stringText = (count = 1) => {
+    for (; count > 0 && i < n; count--, i++) { noComments[i] = strings[i] = text[i]; codeOnly[i] = blank(text[i]); }
+  };
+  // A regex's body, or JSX text.
+  const otherText = (count = 1) => {
+    for (; count > 0 && i < n; count--, i++) { noComments[i] = text[i]; codeOnly[i] = strings[i] = blank(text[i]); }
+  };
+  const after = regexMayFollow => { canStartRegex = regexMayFollow; prevWasDot = false; };
 
-  let i = 0;
-  while (i < n) {
+  const skipComment = () => {
+    if (text[i] !== "/" || (text[i + 1] !== "/" && text[i + 1] !== "*")) return false;
+    const block = text[i + 1] === "*";
+    const close = text.indexOf(block ? "*/" : "\n", i + 2);
+    comment((close === -1 ? n : close + (block ? 2 : 0)) - i);
+    return true;
+  };
+  const openJs = () => { stack.push({ mode: "js", depth: 0 }); after(true); };
+  const openTag = () => {
+    const open = notTags.has(i) ? null : matchAt(TAG_OPEN, text, i);
+    if (!open) return false;
+    stack.push({ mode: "tag", name: open[1] ?? "", start: i, literals: literals.length });
+    code(open[0].length);
+    // `<List<Item> ...>`: type arguments.
+    for (let depth = 0; i < n && (depth > 0 || (open[1] && text[i] === "<")); code()) {
+      if (text[i] === "<") depth++;
+      else if (text[i] === ">" && text[i - 1] !== "=" && --depth === 0) { code(); break; }
+    }
+    return true;
+  };
+  const closeElement = () => { stack.pop(); after(false); };
+  const rewind = frame => {
+    notTags.add(frame.start);
+    stack.length = stack.indexOf(frame);
+    literals.length = frame.literals;
+    i = frame.start;
+    after(true);
+  };
+
+  for (;;) {
+    if (i >= n) {
+      const unclosed = stack.find(({ mode }) => mode === "tag" || mode === "text");
+      if (!unclosed) break;
+      rewind(unclosed);
+    }
+    const frame = stack[stack.length - 1];
     const ch = text[i];
     const next = text[i + 1];
 
-    // Resume template literal after closing `}` of `${...}`.
-    if (ch === "}" && templateBraceDepths.length > 0 && templateBraceDepths[templateBraceDepths.length - 1] === 0) {
-      templateBraceDepths.pop();
-      noComments[i] = ch;
-      codeOnly[i] = ch;
-      i++;
-      while (i < n) {
-        const tc = text[i];
-        if (tc === "\\") {
-          noComments[i] = tc; codeOnly[i] = " ";
-          if (i + 1 < n) { noComments[i + 1] = text[i + 1]; codeOnly[i + 1] = blank(text[i + 1]); i += 2; continue; }
-          i++; continue;
-        }
-        if (tc === "$" && text[i + 1] === "{") {
-          noComments[i] = "$"; codeOnly[i] = "$";
-          noComments[i + 1] = "{"; codeOnly[i + 1] = "{";
-          templateBraceDepths.push(0);
-          canStartRegex = true;
-          prevWasDot = false;
-          i += 2;
-          break;
-        }
-        if (tc === "`") {
-          noComments[i] = tc; codeOnly[i] = tc;
-          canStartRegex = false;
-          prevWasDot = false;
-          i++;
-          break;
-        }
-        noComments[i] = tc;
-        codeOnly[i] = blank(tc);
-        i++;
-      }
+    if (frame.mode === "template") {
+      if (ch === "\\") stringText(2);
+      else if (ch === "$" && next === "{") { delimiter(2); openJs(); }
+      else if (ch === "`") {
+        delimiter();
+        literals.push({ start: frame.start, end: i });
+        stack.pop();
+        after(false);
+      } else stringText();
       continue;
     }
 
-    // Line comment
-    if (ch === "/" && next === "/") {
-      while (i < n && text[i] !== "\n") {
-        noComments[i] = " "; codeOnly[i] = " "; i++;
-      }
+    if (frame.mode === "text") {
+      if (ch === "{") { code(); openJs(); }
+      else if (ch === "<" && next === "/") {
+        const close = matchAt(TAG_CLOSE, text, i);
+        if (close?.[1] === frame.name) { code(close[0].length); closeElement(); }
+        else rewind(frame);
+      } else if (ch !== "<" || !openTag()) otherText();
       continue;
     }
 
-    // Block comment
-    if (ch === "/" && next === "*") {
-      noComments[i] = " "; codeOnly[i] = " ";
-      noComments[i + 1] = " "; codeOnly[i + 1] = " ";
-      i += 2;
-      while (i < n && !(text[i] === "*" && text[i + 1] === "/")) {
-        const b = blank(text[i]);
-        noComments[i] = b; codeOnly[i] = b; i++;
-      }
-      if (i < n) {
-        noComments[i] = " "; codeOnly[i] = " ";
-        noComments[i + 1] = " "; codeOnly[i + 1] = " ";
-        i += 2;
-      }
+    if (frame.mode === "tag") {
+      if (skipComment()) continue;
+      if (ch === "/" && next === ">") { code(2); closeElement(); }
+      else if (ch === ">") {
+        const closing = new RegExp(`</\\s*${escapeRe(frame.name)}\\s*>`, "g");
+        closing.lastIndex = i;
+        if (closing.test(text)) { code(); frame.mode = "text"; }
+        else rewind(frame);
+      } else if (ch === "{") { code(); openJs(); }
+      else if (ch === '"' || ch === "'") {
+        // An attribute's string may span lines and has no escapes.
+        const close = text.indexOf(ch, i + 1);
+        if (close === -1) { rewind(frame); continue; }
+        literals.push({ start: i, end: close + 1 });
+        delimiter();
+        stringText(close - i);
+        delimiter();
+      } else if (/[\w$:.\-=\s]/.test(ch)) code();
+      else rewind(frame);
       continue;
     }
 
-    // Single or double quoted string (stop at unescaped newline so JSX apostrophes like `Don't` never blank the file).
+    // Close `${...}`, a JSX `{...}` attribute or child: resume what it interrupted.
+    if (ch === "}" && stack.length > 1 && frame.depth === 0) {
+      stack.pop();
+      if (stack[stack.length - 1].mode === "template") delimiter();
+      else code();
+      continue;
+    }
+
+    if (skipComment()) continue;
+
+    // Single or double quoted string.
     if (ch === "'" || ch === '"') {
-      const quote = ch;
-      noComments[i] = ch; codeOnly[i] = ch; i++;
-      while (i < n && text[i] !== quote && text[i] !== "\n") {
-        if (text[i] === "\\") {
-          noComments[i] = text[i]; codeOnly[i] = " ";
-          if (i + 1 < n) { noComments[i + 1] = text[i + 1]; codeOnly[i + 1] = blank(text[i + 1]); i += 2; continue; }
-          i++; continue;
-        }
-        noComments[i] = text[i];
-        codeOnly[i] = blank(text[i]);
-        i++;
-      }
-      if (i < n && text[i] === quote) { noComments[i] = quote; codeOnly[i] = quote; i++; }
-      canStartRegex = false;
-      prevWasDot = false;
+      const start = i;
+      delimiter();
+      while (i < n && text[i] !== ch && text[i] !== "\n") stringText(text[i] === "\\" ? 2 : 1);
+      if (text[i] === ch) delimiter();
+      literals.push({ start, end: i });
+      after(false);
       continue;
     }
 
-    // Template literal
     if (ch === "`") {
-      noComments[i] = ch; codeOnly[i] = ch; i++;
-      while (i < n) {
-        const tc = text[i];
-        if (tc === "\\") {
-          noComments[i] = tc; codeOnly[i] = " ";
-          if (i + 1 < n) { noComments[i + 1] = text[i + 1]; codeOnly[i + 1] = blank(text[i + 1]); i += 2; continue; }
-          i++; continue;
-        }
-        if (tc === "$" && text[i + 1] === "{") {
-          noComments[i] = "$"; codeOnly[i] = "$";
-          noComments[i + 1] = "{"; codeOnly[i + 1] = "{";
-          templateBraceDepths.push(0);
-          canStartRegex = true;
-          prevWasDot = false;
-          i += 2;
-          break;
-        }
-        if (tc === "`") {
-          noComments[i] = tc; codeOnly[i] = tc;
-          canStartRegex = false;
-          prevWasDot = false;
-          i++;
-          break;
-        }
-        noComments[i] = tc;
-        codeOnly[i] = blank(tc);
-        i++;
-      }
+      stack.push({ mode: "template", start: i });
+      delimiter();
       continue;
     }
+
+    if (ch === "<" && canStartRegex && openTag()) continue;
 
     // Regex literal (never on JSX self-closing `/>` or when division follows an expression/postfix token).
     if (ch === "/" && next !== ">" && canStartRegex) {
-      noComments[i] = ch; codeOnly[i] = ch; i++;
+      code();
       let inClass = false;
       while (i < n && text[i] !== "\n") {
         const rc = text[i];
-        if (rc === "\\") {
-          noComments[i] = rc; codeOnly[i] = " ";
-          if (i + 1 < n) { noComments[i + 1] = text[i + 1]; codeOnly[i + 1] = blank(text[i + 1]); i += 2; continue; }
-          i++; continue;
-        }
+        if (rc === "\\") { otherText(2); continue; }
         if (rc === "[") inClass = true;
         else if (rc === "]") inClass = false;
-        else if (rc === "/" && !inClass) {
-          noComments[i] = "/"; codeOnly[i] = "/"; i++;
-          break;
-        }
-        noComments[i] = rc; codeOnly[i] = " "; i++;
+        else if (rc === "/" && !inClass) { code(); break; }
+        otherText();
       }
-      canStartRegex = false;
-      prevWasDot = false;
+      after(false);
       continue;
     }
 
     // Identifier / keyword
     if (/[A-Za-z_$]/.test(ch)) {
       const start = i;
-      while (i < n && /[\w$]/.test(text[i])) {
-        noComments[i] = text[i]; codeOnly[i] = text[i]; i++;
-      }
-      const word = text.slice(start, i);
-      canStartRegex = !prevWasDot && REGEX_KEYWORDS.has(word);
-      prevWasDot = false;
+      while (i < n && /[\w$]/.test(text[i])) code();
+      after(!prevWasDot && REGEX_KEYWORDS.has(text.slice(start, i)));
       continue;
     }
 
     // Number literal
     if (/[0-9]/.test(ch)) {
-      while (i < n && /[\w.]/.test(text[i])) {
-        noComments[i] = text[i]; codeOnly[i] = text[i]; i++;
-      }
-      canStartRegex = false;
-      prevWasDot = false;
+      while (i < n && /[\w.]/.test(text[i])) code();
+      after(false);
       continue;
     }
 
     // Postfix/prefix `++` and `--`: keep `canStartRegex` as-is (false after `count++`, true after `++` in prefix position).
     if ((ch === "+" && next === "+") || (ch === "-" && next === "-")) {
-      noComments[i] = ch; codeOnly[i] = ch;
-      noComments[i + 1] = next; codeOnly[i + 1] = next;
+      code(2);
       prevWasDot = false;
-      i += 2;
       continue;
     }
 
     // Arrow `=>`: allows a regex body `() => /re/`.
     if (ch === "=" && next === ">") {
-      noComments[i] = ch; codeOnly[i] = ch;
-      noComments[i + 1] = next; codeOnly[i + 1] = next;
-      canStartRegex = true;
-      prevWasDot = false;
-      i += 2;
+      code(2);
+      after(true);
       continue;
     }
 
     // Non-null `!` after an expression keeps `canStartRegex = false`; logical `!` keeps `canStartRegex = true`.
     if (ch === "!" && next !== "=") {
-      noComments[i] = ch; codeOnly[i] = ch;
+      code();
       prevWasDot = false;
-      i++;
       continue;
     }
 
-    if (templateBraceDepths.length > 0) {
-      if (ch === "{") templateBraceDepths[templateBraceDepths.length - 1]++;
-      else if (ch === "}") templateBraceDepths[templateBraceDepths.length - 1]--;
-    }
+    if (ch === "{") frame.depth++;
+    else if (ch === "}" && frame.depth > 0) frame.depth--;
 
-    noComments[i] = ch;
-    codeOnly[i] = ch;
-    if (!/\s/.test(ch)) {
-      if (ch === ".") {
-        canStartRegex = false;
-        prevWasDot = true;
-      } else if (ch === ")" || ch === "]" || ch === "<" || ch === ">") {
-        canStartRegex = false;
-        prevWasDot = false;
-      } else if (ch === "{" || ch === "}" || ch === "/" || REGEX_AFTER_PUNCT.has(ch) || ch === "!") {
-        canStartRegex = true;
-        prevWasDot = false;
-      } else {
-        prevWasDot = false;
-      }
-    }
-    i++;
+    code();
+    if (/\s/.test(ch)) continue;
+    if (ch === ".") { canStartRegex = false; prevWasDot = true; }
+    else if (ch === ")" || ch === "]" || ch === "<" || ch === ">") after(false);
+    else if (ch === "{" || ch === "}" || ch === "/" || REGEX_AFTER_PUNCT.has(ch) || ch === "!") after(true);
+    else prevWasDot = false;
   }
-  return { noComments: noComments.join(""), codeOnly: codeOnly.join("") };
+  // A literal is recorded where it closes; a template's inner strings close before it.
+  literals.sort((a, b) => a.start - b.start);
+  return { noComments: noComments.join(""), codeOnly: codeOnly.join(""), strings: strings.join(""), literals };
 }
 
 export function lineAt(text, offset) {
