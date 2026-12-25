@@ -262,3 +262,16 @@ test("the lexer tells JSX from generics, casts and comparisons", () => {
 test("a regex literal is not a string", () => {
   assert.deepEqual(packageOverrideFindings("scripts/lint.mjs", "const re = /!important/;\nconst s = /\\[data-slot=foo\\]/;\nconst p = /--sk-x/;\n"), []);
 });
+
+test("prose and non-null assertions are not !important", () => {
+  for (const [file, text] of [
+    ["src/copy.ts", 'const msg = "Saved! Important: reload.";'],
+    ["src/copy.ts", "const msg = `Done!\nImportant: reload`;"],
+    ["src/copy.ts", 'const msg = "Careful! important step";'],
+    ["src/alert.tsx", "export const A = () => <p>Heads up! Important update</p>;"],
+    ["src/alert.tsx", "export const A = () => <p>Write !important sparingly</p>;"],
+    ["src/logic.ts", "const x = item!\nimportant()"],
+  ]) assert.deepEqual(packageOverrideFindings(file, text), [], text);
+  assert.deepEqual(lines(packageOverrideFindings("src/a.ts", 'el.style.cssText = "top: 0 !IMPORTANT";')), [1]);
+  assert.deepEqual(lines(packageOverrideFindings("src/a.ts", 'const css = ".a { top: 0 ! important; }";')), [1]);
+});

@@ -85,6 +85,8 @@ export function eslintDisableFindings(text, masked = maskJs(text)) {
 const SLOT = /(?:\[\s*data-slot|\bdata-\[\s*slot)\s*[~|^$*]?=\s*[\\"']*([\w-]*)/g;
 const PROPERTY = /(?<![\w-])--[A-Za-z_][\w-]*/g;
 const IMPORTANT = /!\s*important\b/gi;
+// A JS string may be prose ("Saved! Important: reload."): with a space it is CSS only where the declaration ends.
+const IMPORTANT_IN_JS = /!(?:important\b|[ \t]+important[ \t]*[;}])/gi;
 const UPSTREAM = /\bUPSTREAM\(([\w.-]+)\/[\w.-]+#\d+\)/g;
 
 const lineStart = (text, offset) => text.lastIndexOf("\n", offset - 1) + 1;
@@ -148,7 +150,7 @@ export function packageOverrideFindings(file, text, settings = {}, masked = null
   for (const match of source.matchAll(PROPERTY)) {
     if (isPrivate(match[0]) && !isPublic(match[0])) add(match.index, `private property ${match[0]}`);
   }
-  for (const match of source.matchAll(IMPORTANT)) {
+  for (const match of source.matchAll(css ? IMPORTANT : IMPORTANT_IN_JS)) {
     if (css && codeOnly[match.index] !== "!") continue; // A stylesheet's string holds text.
     add(match.index, "!important");
   }
