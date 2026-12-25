@@ -13,6 +13,7 @@ Versions and release rules: [README.md](README.md#versioning).
 
 ### Fixed
 
+- `release` refuses an unknown argument: `release patch --dry-run` cut a real release.
 - `test-hygiene`: read JSX as JSX in the extra test rules: multi-line attributes, text with apostrophes, slashes or URLs, and tags told from TypeScript generics no longer hide or invent findings on the rest of the line. `maskJs` also returns `strings` and `literals` (#44).
 
 ## 2.2.0 - 2026-12-21

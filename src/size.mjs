@@ -22,7 +22,7 @@ import { gitRunner } from "./git.mjs";
 import { client as githubClient, repositoryOf } from "./github.mjs";
 import { AUDIT_LIMIT, auditCandidates, auditedBaseline, checkSizes, compositionFailures, initBaseline, isDate, JUMP_LIMIT, percent, releaseBaseline, releaseLines, signed } from "./size-check.mjs";
 import { measureBundles, measureExports } from "./size-measure.mjs";
-import { resolveToken, TOKEN_HINT } from "./token.mjs";
+import { resolveToken } from "./token.mjs";
 
 export { bundledPackages, compositionFailures, matchesModule } from "./size-check.mjs";
 export { measureBundles } from "./size-measure.mjs";
@@ -101,6 +101,8 @@ export async function runSize(config, args = []) {
     // Neither may write sizes of a bundle that holds what it must not.
     const failures = Object.entries(measured.consumers).flatMap(([name, actual]) => compositionFailures(name, actual, bundles[name]));
     if (recordAudit && !baseline) failures.push(`${baselineName} does not exist; run package-kit size --init first`);
+    const tracked = baseline?.openAudit?.issue;
+    if (recordAudit && issue && tracked && issue !== tracked) failures.push(`${baselineName} tracks issue #${tracked}, not #${issue}`);
     if (failures.length) return printFailures("Size baseline not written", failures);
     if (recordAudit) {
       const next = auditedBaseline(measured, baseline, { issue, date: date ?? today() });
@@ -178,7 +180,7 @@ export async function prepareSizeRelease(config, { released, date, fetch: fetche
   const issues = () => {
     if (github) return github;
     const value = token();
-    if (!value) throw new Error(`the size audit needs GitHub: ${TOKEN_HINT}`);
+    if (!value) throw new Error(`the size audit needs GitHub: export GITHUB_TOKEN with a token that may read and write issues, or run gh auth login`);
     return github = githubClient({ token: value, repository: () => repositoryOf(gitRunner(root)("remote", "get-url", "origin")), ...(fetcher ? { fetch: fetcher } : {}) });
   };
 
@@ -186,12 +188,12 @@ export async function prepareSizeRelease(config, { released, date, fetch: fetche
   if (!baseline) return { failures: [`${baselineName} does not exist; run package-kit size --init and commit it`] };
   const failures = [];
   if (audit) {
-    const { openAudit, lastAudit } = baseline;
-    // A recorded audit whose issue was never closed still blocks: the issue is what people see.
-    for (const issue of new Set([openAudit?.issue, lastAudit?.issue].filter(Boolean))) {
-      if ((await issues().issue(issue)).state !== "open") continue;
-      failures.push(`size audit issue #${issue}${issue === openAudit?.issue ? `, opened by release ${openAudit.openedByRelease},` : ""} is open. `
-        + `Finish the audit, run package-kit size --record-audit --issue=${issue}, and close it`);
+    // The tracked issue is open, or recorded: audited, but nobody saw it closed yet. Once this
+    // sees it closed, the release forgets it (releaseBaseline).
+    const { issue, openedByRelease, recorded } = baseline.openAudit ?? {};
+    if (issue && (await issues().issue(issue)).state === "open") {
+      failures.push(`size audit issue #${issue}${openedByRelease ? `, opened by release ${openedByRelease},` : ""} is open. `
+        + (recorded ? "Its audit is recorded; close it" : `Finish the audit, run package-kit size --record-audit --issue=${issue}, and close it`));
     }
     // No use building for a release that is refused.
     if (failures.length) return { failures };
@@ -212,8 +214,8 @@ export async function prepareSizeRelease(config, { released, date, fetch: fetche
       let opened = null;
       if (candidates.length) {
         // A cut that was undone and repeated finds the issue it opened the first time.
-        const issue = open.find(({ title }) => title.startsWith(AUDIT_TITLE)) ?? await issues().createIssue({
-          title: `${AUDIT_TITLE} ${candidates.map(({ name }) => name).join(", ")}`,
+        const issue = open.find(({ title }) => title.startsWith(`${AUDIT_TITLE} ${pkg.name}: `)) ?? await issues().createIssue({
+          title: `${AUDIT_TITLE} ${pkg.name}: ${candidates.map(({ name }) => name).join(", ")}`,
           body: auditBody({ version, candidates, lastAudit: baseline.lastAudit, limit: audit, baselineName }),
           labels: [AUDIT_LABEL],
         });

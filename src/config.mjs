@@ -223,8 +223,12 @@ function sizeValueIssues(size) {
       } else if (key === "boundedModules") {
         const valid = Array.isArray(value) && value.every(item => isPlainObject(item) && typeof item.pattern === "string" && item.pattern && Number.isInteger(item.maxBytes) && item.maxBytes > 0);
         if (!valid) issues.push(`${at}.boundedModules must be an array of { pattern, maxBytes }`);
+        else value.forEach((item, index) => {
+          for (const part of Object.keys(item)) if (!["pattern", "maxBytes"].includes(part)) issues.push(unknownKeyMessage(`${at}.boundedModules[${index}].${part}`, ["pattern", "maxBytes"]));
+        });
       } else if (!isNameList(value)) issues.push(`${at}.${key} must be an array of strings`);
     }
+    if (spec.source && String(spec.entry).endsWith(".css")) issues.push(`${at}.source cannot be used with a stylesheet entry`);
     // Without the list nothing says what the bundle may hold: an empty one is a rule too.
     if (!Object.hasOwn(spec, "allowedPackages")) issues.push(`${at}.allowedPackages is required ([] allows no package)`);
   }

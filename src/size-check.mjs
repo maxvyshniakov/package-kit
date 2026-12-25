@@ -1,8 +1,10 @@
-// The rules of the bundle-size gate (package-kit.config.mjs `size`), without I/O:
+// The rules of the bundle-size gate (package-kit.config.mjs `size`):
 //   - composition is the hard gate: which packages and modules a bundle may hold;
 //   - bytes are a report, except a jump above the last release, which needs a
 //     `jumpNotes` entry in the baseline that a reviewer accepts;
 //   - growth since the last audit is what opens an audit issue on release (size.mjs).
+
+import { moduleOwner, normalizeModule as normalize } from "./module-owner.mjs";
 
 export const JUMP_LIMIT = { percent: 5, bytes: 5_000 };
 export const AUDIT_LIMIT = { percent: 5, bytes: 5_000 };
@@ -11,7 +13,6 @@ export const BASELINE_VERSION = 2;
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
 const byName = ([a], [b]) => (a < b ? -1 : a > b ? 1 : 0);
 const sorted = object => Object.fromEntries(Object.entries(object).sort(byName));
-const normalize = id => String(id).replaceAll("\\", "/").split("?")[0];
 
 export const isDate = value => typeof value === "string" && ISO_DATE.test(value);
 export const signed = delta => `${delta >= 0 ? "+" : ""}${delta}`;
@@ -23,17 +24,12 @@ export function matchesModule(id, pattern) {
   return pattern.endsWith("/") ? path.includes(pattern) : path.endsWith(pattern);
 }
 
-/** Each npm package among `moduleIds`, with the install directories it was bundled from. */
-export function bundledPackages(moduleIds) {
+/** Each package among `moduleIds` but the measured one in `ownDir`, with the directories it was bundled from. */
+export function bundledPackages(moduleIds, ownDir) {
   const packages = new Map();
-  for (const id of moduleIds.map(normalize)) {
-    const at = id.lastIndexOf("/node_modules/");
-    if (at < 0) continue;
-    const [first, second] = id.slice(at + "/node_modules/".length).split("/");
-    const name = first.startsWith("@") ? `${first}/${second}` : first;
-    const roots = packages.get(name) ?? new Set();
-    roots.add(id.slice(0, at + "/node_modules/".length + name.length));
-    packages.set(name, roots);
+  for (const id of moduleIds) {
+    const owner = moduleOwner(id, ownDir);
+    if (owner) packages.set(owner.name, (packages.get(owner.name) ?? new Set()).add(owner.root));
   }
   return packages;
 }
@@ -41,12 +37,12 @@ export function bundledPackages(moduleIds) {
 /**
  * What one measured bundle holds against its rules. `modules` holds the bytes of
  * each module (by absolute path) loaded with the entry, `lazyModules` of those
- * only a dynamic import() loads.
+ * only a dynamic import() loads, and `packageDir` is the measured package.
  */
 export function compositionFailures(name, measured, spec = {}) {
   const label = `Bundle "${name}"`;
   if (!measured?.modules || !measured.lazyModules) return [`${label} was measured without its modules; its composition cannot be checked`];
-  const { modules, lazyModules } = measured;
+  const { modules, lazyModules, packageDir } = measured;
   const moduleIds = Object.keys(modules);
   const lazyModuleIds = Object.keys(lazyModules);
   const everyId = [...moduleIds, ...lazyModuleIds];
@@ -69,22 +65,23 @@ export function compositionFailures(name, measured, spec = {}) {
     const bytes = [modules, lazyModules].flatMap(map => Object.entries(map))
       .filter(([id]) => matchesModule(id, pattern))
       .reduce((sum, [, value]) => sum + value, 0);
-    if (bytes > maxBytes) failures.push(`${label} holds ${bytes} B of ${pattern}, above its limit of ${maxBytes} B`);
+    if (Number.isNaN(bytes)) failures.push(`${label} holds an unknown number of bytes of ${pattern}; its limit of ${maxBytes} B cannot be checked`);
+    else if (bytes > maxBytes) failures.push(`${label} holds ${bytes} B of ${pattern}, above its limit of ${maxBytes} B`);
   }
 
   const allowed = new Set(spec.allowedPackages ?? []);
-  const eagerPackages = [...bundledPackages(moduleIds).keys()];
+  const eagerPackages = [...bundledPackages(moduleIds, packageDir).keys()];
   const refused = eagerPackages.filter(pkg => !allowed.has(pkg)).sort();
   if (refused.length) {
     failures.push(`${label} holds package(s) outside allowedPackages: ${refused.join(", ")}. A new runtime package is the owner's decision`);
   }
   const lazyAllowed = new Set([...allowed, ...(spec.allowedLazyPackages ?? [])]);
-  const lazyRefused = [...bundledPackages(lazyModuleIds).keys()].filter(pkg => !lazyAllowed.has(pkg) && !refused.includes(pkg)).sort();
+  const lazyRefused = [...bundledPackages(lazyModuleIds, packageDir).keys()].filter(pkg => !lazyAllowed.has(pkg) && !refused.includes(pkg)).sort();
   if (lazyRefused.length) {
     failures.push(`${label} loads package(s) lazily outside allowedLazyPackages: ${lazyRefused.join(", ")}. A new runtime package is the owner's decision`);
   }
 
-  const copies = [...bundledPackages(everyId)].filter(([, roots]) => roots.size > 1).sort(byName);
+  const copies = [...bundledPackages(everyId, packageDir)].filter(([, roots]) => roots.size > 1).sort(byName);
   if (copies.length) {
     failures.push(`${label} holds several copies of ${copies.map(([pkg, roots]) => `${pkg} (${roots.size})`).join(", ")}. Deduplicate them in the lockfile`);
   }
@@ -276,15 +273,19 @@ export function initBaseline(measured, baseline, { version, date }) {
   return { baseline: { ...baseline, consumers: sorted(consumers), lastAudit }, added, dropped };
 }
 
-/** The baseline after an audit, also one that found nothing to remove. */
+/**
+ * The baseline after an audit, also one that found nothing to remove. The issue
+ * stays tracked, as recorded, until a release sees it closed (size.mjs).
+ */
 export function auditedBaseline(measured, baseline, { issue, date }) {
+  const tracked = issue ?? baseline.openAudit?.issue ?? null;
   return {
     ...baseline,
     lastAudit: {
-      issue: issue ?? baseline.openAudit?.issue ?? null,
+      issue: tracked,
       date,
       consumers: auditSizes(measured),
     },
-    openAudit: null,
+    openAudit: tracked ? { ...baseline.openAudit, issue: tracked, recorded: date } : null,
   };
 }

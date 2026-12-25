@@ -7,9 +7,10 @@ import test from "node:test";
 
 import { parseChangelog } from "../src/changelog.mjs";
 import { withDefaults } from "../src/config.mjs";
-import { installedDependencies } from "../src/packed-consumer.mjs";
+import { installedDependencies, runPackedConsumer } from "../src/packed-consumer.mjs";
 import { runRelease } from "../src/release.mjs";
-import { measureSizes, sizeOptions } from "../src/size.mjs";
+import { reachableFiles } from "../src/size-measure.mjs";
+import { compositionFailures, measureSizes, sizeOptions } from "../src/size.mjs";
 import { kitRoot, rootPackageFiles, tempRepository, workspaceFiles } from "./fixtures.mjs";
 
 const manifest = { name: "@maxvyshniakov/example", version: "0.2.0", type: "module", sideEffects: false, exports: { ".": "./dist/index.js", "./styles.css": "./dist/styles.css" } };
@@ -184,7 +185,7 @@ test("growth since the audit opens one issue, and the next release is refused wh
   assert.equal((await repository.release(github)).result, 0);
   assert.equal(github.issues.length, 1);
   const [issue] = github.issues;
-  assert.deepEqual([issue.title, issue.labels], ["Bundle size audit: button", ["audit"]]);
+  assert.deepEqual([issue.title, issue.labels], ["Bundle size audit: @maxvyshniakov/example: button", ["audit"]]);
   assert.match(issue.body, /Release 0\.2\.1 .*audit of 2026-01-01:\n\n- `button`: \d+ B, was 10000 B/);
   assert.deepEqual(repository.read().openAudit, { issue: 100, openedByRelease: "0.2.1", date: "2026-11-03", bundles: ["button"] });
 
@@ -206,11 +207,19 @@ test("growth since the audit opens one issue, and the next release is refused wh
 
   // Recording the audit does not lift the refusal; closing the issue does.
   assert.equal(sizeCli(repository.root, "--record-audit", "--issue=100", "--date=2026-11-04").status, 0);
-  assert.equal(repository.read().openAudit, null);
-  assert.match((await repository.release(github)).output, /size audit issue #100 is open/);
+  assert.match((await repository.release(github)).output, /size audit issue #100, opened by release 0\.2\.1, is open\. Its audit is recorded; close it/);
+  assert.equal(sizeCli(repository.root, "--record-audit").status, 0);
+  assert.equal((await repository.release(github)).result, 1, "a second record without the number keeps the refusal");
+  assert.match(sizeCli(repository.root, "--record-audit", "--issue=101").output, /tracks issue #100, not #101/);
   issue.state = "closed";
   assert.equal((await repository.release(github)).result, 0);
   assert.equal(github.issues.length, 1);
+
+  // Seen closed once, the issue is forgotten: the next release works without GitHub.
+  assert.equal(repository.read().openAudit, null);
+  addEntry();
+  const offline = await repository.release({ fetch: async () => { throw new Error("offline"); } });
+  assert.equal(offline.result, 0, offline.output);
 });
 
 test("a refused release and a GitHub failure leave every file as it was", async t => {
@@ -265,4 +274,152 @@ test("installedDependencies lists what an install brings, with who asked for it"
   t.after(cleanup);
   assert.deepEqual([...installedDependencies(root, "lib")], [["a", "lib"], ["view", "lib"], ["extra", "lib"], ["b", "a"], ["deep", "b"], ["platform", "b"]]);
   assert.throws(() => installedDependencies(root, "absent"), /absent is not installed/);
+});
+
+test("a release refuses an argument it does not know before it reads or writes anything", async t => {
+  const repository = releaseRepository({ edit: shrinkAudit });
+  t.after(repository.cleanup);
+  const github = stubGithub();
+  for (const flag of ["--dry-run", "--dat=2026-11-03", "--date", "-n"]) {
+    await assert.rejects(repository.release(github, ["patch", flag]), new RegExp(`release: unknown argument ${flag} `));
+  }
+  assert.deepEqual(github.requests, []);
+  assert.equal(repository.changed(), "");
+});
+
+test("a release builds first, and its changelog is ready before an issue is opened", async t => {
+  const repository = releaseRepository({ edit: shrinkAudit });
+  t.after(repository.cleanup);
+  const github = stubGithub();
+  const config = configOf(repository.root, { ...size, build: [process.execPath, "-e", `require("fs").appendFileSync("dist/button.js", 'Button.more = ${text("z", 40_000)};')`] });
+  const release = deps => quiet(() => runRelease(config, ["patch"], { size: { fetch: github.fetch, token: () => "token", ...deps } }));
+  const { result, output } = await release();
+  assert.equal(result, 1);
+  assert.match(output, /Bundle "button" jumped/, "it measured what the build wrote");
+  repository.git("checkout", "--quiet", "--", ".");
+  await assert.rejects(quiet(() => runRelease(configOf(repository.root, { ...size, build: [process.execPath, "-e", "process.exit(3)"] }), ["patch"], { size: { fetch: github.fetch } })), /size\.build failed/);
+  assert.deepEqual(github.issues, []);
+
+  // The size lines break the changelog only here: nothing may have been opened by then.
+  const changelogFile = path.join(repository.root, "CHANGELOG.md");
+  const intact = fs.readFileSync(changelogFile, "utf8");
+  const breaking = { build: () => fs.writeFileSync(changelogFile, intact.replace("### Fixed\n\n- Fixed a thing.\n", "")) };
+  await assert.rejects(release(breaking), /has no entries to release/);
+  assert.deepEqual(github.issues, []);
+});
+
+test("the token hint of an audit names the permission it needs", async t => {
+  const repository = releaseRepository({ edit: shrinkAudit });
+  t.after(repository.cleanup);
+  await assert.rejects(quiet(() => runRelease(repository.config, ["patch"], { size: { token: () => undefined } })), /the size audit needs GitHub.*read and write issues/);
+});
+
+test("an open audit issue is reused only for the same package", async t => {
+  const repository = releaseRepository({ edit: shrinkAudit });
+  t.after(repository.cleanup);
+  const github = stubGithub([{ number: 7, state: "open", title: "Bundle size audit: @maxvyshniakov/example-extra: button", labels: ["audit"] }]);
+  assert.equal((await repository.release(github)).result, 0);
+  assert.equal(github.issues.length, 2);
+  assert.equal(repository.read().openAudit.issue, 101);
+});
+
+test("a package outside node_modules or under an alias counts by its manifest's name", t => {
+  const files = workspaceFiles({
+    "packages/example/package.json": { ...manifest, exports: { ".": "./dist/index.js" } },
+    "packages/example/dist/index.js": 'import { side } from "sibling";\nimport { aliased } from "short";\nexport const run = () => side() + aliased();\n',
+    "packages/sibling/package.json": { name: "@scope/sibling", version: "1.0.0", type: "module", main: "src/index.js" },
+    "packages/sibling/src/package.json": { type: "module" },
+    "packages/sibling/src/index.js": `export const side = () => ${text("s", 7_000)};\n`,
+    "node_modules/short/package.json": { name: "long-name", version: "1.0.0", type: "module", main: "index.js" },
+    "node_modules/short/index.js": 'export const aliased = () => "a";\n',
+  });
+  const { root, cleanup } = tempRepository(files);
+  t.after(cleanup);
+  fs.symlinkSync("../packages/sibling", path.join(root, "node_modules/sibling"));
+  const section = { package: "@maxvyshniakov/example", bundles: { full: { allowedPackages: [] } } };
+  const { full } = measure(root, section).consumers;
+  assert.match(compositionFailures("full", full, section.bundles.full).join("\n"), /outside allowedPackages: @scope\/sibling, long-name\./);
+  assert.ok(full.moduleBytes["@scope/sibling/src/index.js"] > 7_000, "its bytes are reported");
+  assert.ok(full.moduleBytes["long-name/index.js"] > 0);
+});
+
+test("installedDependencies names an alias by its manifest, finds what the archive ships, and stays in the consumer", t => {
+  const pkg = (name, fields) => ({ name, version: "1.0.0", ...fields });
+  const { root, cleanup } = tempRepository({
+    "node_modules/outside/package.json": pkg("outside", { dependencies: { climbed: "1" } }),
+    "consumer/node_modules/lib/package.json": pkg("lib", { dependencies: { short: "npm:long-name@1", outside: "1" } }),
+    "consumer/node_modules/lib/dist/node_modules/@scope/shipped/package.json": pkg("@scope/shipped"),
+    "consumer/node_modules/lib/dist/node_modules/bare/index.js": "",
+    "consumer/node_modules/short/package.json": pkg("long-name", { dependencies: { deep: "1" } }),
+  });
+  t.after(cleanup);
+  assert.deepEqual([...installedDependencies(path.join(root, "consumer"), "lib")].sort(), [
+    ["@scope/shipped", "lib"], ["bare", "lib"], ["deep", "long-name"], ["long-name", "lib"], ["outside", "lib"],
+  ]);
+});
+
+test("the packed consumer fails on a package outside allowedDependencies", async t => {
+  const { root, cleanup } = tempRepository(rootPackageFiles({
+    "package.json": { ...manifest, exports: { ".": "./dist/index.js" }, files: ["dist"] },
+    "dist/index.js": "export const one = 1;\n",
+    "archive/package/package.json": { name: "local", version: "1.0.0" },
+  }));
+  t.after(cleanup);
+  // An archive the consumer can install without a registry.
+  const archive = path.join(root, "local.tgz");
+  assert.equal(spawnSync("tar", ["-czf", archive, "-C", path.join(root, "archive"), "package"]).status, 0);
+  const file = path.join(root, "package.json");
+  fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(fs.readFileSync(file, "utf8")), dependencies: { local: `file:${archive}` } }));
+  const check = allowedDependencies => quiet(() => runPackedConsumer({ root, ...withDefaults({ packedConsumer: { types: false, allowedDependencies } }) }));
+  const [allowed, refused] = [await check(["local"]), await check([])];
+  assert.equal(allowed.result, true, allowed.output);
+  assert.equal(refused.result, false);
+  assert.match(refused.output, /outside packedConsumer\.allowedDependencies: local \(from @maxvyshniakov\/example\)/);
+});
+
+test("CSS a script imports counts in the composition, and does not break the measurement", t => {
+  const { root, cleanup } = tempRepository(builtFiles({
+    "package.json": { ...manifest, exports: { ".": "./dist/index.js" } },
+    "dist/index.js": 'import "./own.css";\nimport "themed/theme.css";\nexport const one = 1;\nexport const later = () => import("./later.js");\n',
+    "dist/later.js": 'import "./later.css";\nexport const two = 2;\n',
+    "dist/own.css": ".own { color: red; }\n",
+    "dist/later.css": ".later { color: blue; }\n",
+    "node_modules/themed/package.json": { name: "themed", version: "1.0.0" },
+    "node_modules/themed/theme.css": ".themed { color: green; }\n",
+  }));
+  t.after(cleanup);
+  const section = { bundles: { full: { allowedPackages: [], excludedModules: ["/dist/own.css"] } } };
+  const { full } = measure(root, section).consumers;
+  const failures = compositionFailures("full", full, section.bundles.full).join("\n");
+  assert.match(failures, /holds excluded module\(s\): \/dist\/own\.css/);
+  assert.match(failures, /outside allowedPackages: themed\./);
+  assert.deepEqual(Object.keys(full.moduleBytes), ["dist/index.js"], "bytes are the scripts'");
+});
+
+test("a stylesheet's composition holds what it imports, by url() too", t => {
+  const { root, cleanup } = tempRepository(builtFiles({
+    "dist/styles.css": '@import url(./tokens.css);\n@import url("./more.css") layer(base);\n@import "@scope";\n@import "themed/x.css";\n',
+    "dist/more.css": ".more { color: red; }\n",
+  }));
+  t.after(cleanup);
+  const { css } = measure(root).consumers;
+  const own = file => path.join(root, "dist", file);
+  for (const file of ["styles.css", "tokens.css", "more.css"]) assert.ok(Object.hasOwn(css.modules, own(file)), file);
+  assert.match(compositionFailures("css", css, { allowedPackages: [] }).join("\n"), /outside allowedPackages: @scope, themed\./);
+  assert.throws(() => measure(root, { bundles: { css: { entry: "./styles.css", allowedPackages: [], source: () => "" } } }), /source cannot be used with a stylesheet/);
+
+  fs.writeFileSync(path.join(root, "outside.css"), "");
+  fs.writeFileSync(own("styles.css"), '@import "../outside.css";\n');
+  assert.throws(() => reachableFiles(own("styles.css"), path.join(root, "dist")), /outside\.css \(imported by styles\.css\) is outside /);
+});
+
+test("the exports report follows imports and ignores text that only looks like one", t => {
+  const { root, cleanup } = tempRepository(builtFiles({
+    "package.json": { ...manifest, exports: { ".": "./dist/index.js" } },
+    "dist/index.js": 'import data from "../shared.js";\n// import x from "./gone.js"\nexport const help = `import y from "../../elsewhere.js"`;\nexport { data };\nexport * from "./button.js";\n',
+    "shared.js": "export default 1;\n",
+  }));
+  t.after(cleanup);
+  const { entries } = measure(root, { bundles: { full: { allowedPackages: ["tiny"] } } });
+  assert.equal(entries["."].files, 4, "index, shared, button and its lazy chunk");
 });

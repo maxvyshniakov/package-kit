@@ -29,6 +29,7 @@ import os from "node:os";
 import path from "node:path";
 
 import { readJson, releasedPackages } from "./config.mjs";
+import { manifestName, normalizeModule } from "./module-owner.mjs";
 
 const TEST_FILE = /(^|\/)(__tests__|fixtures)\/|\.(test|spec|stories)\.[cm]?[jt]sx?$/;
 
@@ -109,22 +110,38 @@ export function pinnedVersions(manifests) {
   };
 }
 
+/** The packages shipped inside `dir` itself, in a node_modules at any depth. */
+function shippedPackages(dir) {
+  const packages = fs.readdirSync(dir, { recursive: true, withFileTypes: true }).filter(entry => {
+    const parent = path.basename(entry.parentPath);
+    const scope = parent.startsWith("@") && path.basename(path.dirname(entry.parentPath)) === "node_modules";
+    return entry.isDirectory() && !/^[.@]/.test(entry.name) && (parent === "node_modules" || scope);
+  });
+  return packages.map(entry => {
+    const folder = path.join(entry.parentPath, entry.name);
+    return manifestName(folder) ?? normalizeModule(folder).split("/node_modules/").at(-1);
+  });
+}
+
 /**
- * Every package installing `name` in `consumerDir` brings, transitive ones too, by name with
- * the package that asks for it first. The package's own peers count, optional ones included:
- * they are part of what it asks of an application. Further down only required peers do.
+ * Every package installing `name` in `consumerDir` brings, transitive ones too, by its own name
+ * (an `npm:` alias is not one) with the package that asks for it first. The package's own peers
+ * count, optional ones included: they are part of what it asks of an application. Further down only
+ * required peers do. What its archive ships in a node_modules counts as well.
  */
 export function installedDependencies(consumerDir, name) {
+  const top = fs.realpathSync(consumerDir);
   const locate = (dependency, from) => {
     for (let dir = from; ; dir = path.dirname(dir)) {
       const candidate = path.join(dir, "node_modules", dependency);
       if (fs.existsSync(path.join(candidate, "package.json"))) return fs.realpathSync(candidate);
-      if (dir === path.dirname(dir)) return undefined;
+      if (dir === top || dir === path.dirname(dir)) return undefined;
     }
   };
-  const start = locate(name, consumerDir);
+  const start = locate(name, top);
   if (!start) throw new Error(`${name} is not installed in ${consumerDir}`);
   const found = new Map();
+  const add = (dependency, by) => { if (!found.has(dependency)) found.set(dependency, by); };
   const visited = new Set();
   const queue = [{ dir: start, by: name }];
   while (queue.length) {
@@ -134,11 +151,13 @@ export function installedDependencies(consumerDir, name) {
     const { dependencies = {}, optionalDependencies = {}, peerDependencies = {}, peerDependenciesMeta = {} } = readJson(path.join(dir, "package.json"));
     const peers = Object.keys(peerDependencies).filter(peer => dir === start || !peerDependenciesMeta[peer]?.optional);
     for (const dependency of new Set([...Object.keys(dependencies), ...Object.keys(optionalDependencies), ...peers])) {
-      if (!found.has(dependency)) found.set(dependency, by);
       const installed = locate(dependency, dir);
-      if (installed) queue.push({ dir: installed, by: dependency });
+      const own = (installed && manifestName(installed)) ?? dependency;
+      add(own, by);
+      if (installed) queue.push({ dir: installed, by: own });
     }
   }
+  for (const shipped of shippedPackages(start)) add(shipped, name);
   found.delete(name);
   return found;
 }

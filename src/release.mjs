@@ -47,9 +47,12 @@ export function releaseRequests(requests, packages) {
 }
 
 export async function runRelease(config, args, { size: sizeDeps = {} } = {}) {
+  // A flag that does nothing would cut a real release: there is no dry run.
+  const unknown = args.find(arg => arg.startsWith("-") && !arg.startsWith("--date="));
+  if (unknown) throw new Error(`release: unknown argument ${unknown} (known: --date=YYYY-MM-DD)`);
   const date = args.find(arg => arg.startsWith("--date="))?.slice("--date=".length) ?? today();
   if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) throw new Error(`--date must be YYYY-MM-DD, got ${date}`);
-  const requests = args.filter(arg => !arg.startsWith("--"));
+  const requests = args.filter(arg => !arg.startsWith("-"));
   if (!requests.length) {
     console.error("Usage: bun run release -- [<package>:]<patch|minor|major|x.y.z> [...] [--date=YYYY-MM-DD]");
     return 1;
@@ -83,11 +86,11 @@ export async function runRelease(config, args, { size: sizeDeps = {} } = {}) {
     for (const failure of size.failures) console.error(`  ${failure}`);
     return 1;
   }
-  const writeSizeBaseline = await size?.openAudit();
   if (size) {
     const release = planned.find(({ pkg }) => pkg.name === size.name);
     release.changelog = cutRelease(fs.readFileSync(release.changelogPath, "utf8"), { version: release.version, date, lines: size.lines });
   }
+  const writeSizeBaseline = await size?.openAudit();
 
   for (const { pkg, manifestPath, manifest, version, changelogPath, changelog } of planned) {
     fs.writeFileSync(changelogPath, changelog);

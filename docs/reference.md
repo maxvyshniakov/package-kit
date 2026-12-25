@@ -124,7 +124,7 @@ The keys are `CONFIG_KEYS` and `NOTIFY_KEYS` in `src/config.mjs`; a test keeps t
 | `check-changelog-entries <base>..<head>` | The [changelog-entry guard](#changelog-entries) on every commit of the range. Without `changelog.paths`, nothing. |
 | `commit-msg <message file>` | Runs from `.githooks/commit-msg`: the same guard on the commit being made. Skip once with `git commit --no-verify`. |
 | `size [--json] [--warn-gone]` / `size --init` / `size --record-audit [--issue=<n>] [--date=]` | Checks what each bundle of `size.bundles` holds and weighs, after a build ([Bundle sizes](#bundle-sizes)). |
-| `release [<package>:]<patch\|minor\|major\|x.y.z> [--date=]` | Cuts `## Unreleased` into a version; sets `package.json`, `bun.lock` and the quick start. With `size`, it first passes the [size gate](#on-release). |
+| `release [<package>:]<patch\|minor\|major\|x.y.z> [--date=]` | An unknown argument is refused; there is no dry run. Cuts `## Unreleased` into a version; sets `package.json`, `bun.lock` and the quick start. With `size`, it first passes the [size gate](#on-release). |
 | `release-gate [<ref>] [--rerun \| --rerun-failed] [--no-attest]` | The local [release gate](#release-gate) on a commit (default `HEAD`): refuses when the loaded kit is older than the target commit's pinned version, then runs a clean worktree, frozen install, `verify --release`, and the browser verification leg with Chromium in software compositing; records the commit status `Library checks (local, <os>-<arch>)`, such as `(local, darwin-arm64)`, and per-commit outcome state in `.git/package-kit-gate/<sha>.state.json`. `--rerun-failed` retries from the failed leg, skipping already-passed legs and classifying the retry (`flaky-under-load`, `flaky`, `regression`, `changed-failure`, `unknown-failure`). `--mode` prints `release.gate`. |
 | `ci-gate` | In a workflow job that needs the checks (`deploy-storybook.yml`): writes `run=true` under gate `local`, or under gate `ci` when every job in `PACKAGE_KIT_NEEDS` (the caller's `toJSON(needs)`) passed. |
 | `publish [--resume]` / `publish --prerelease <preid> --dist-tag <tag> [--ref <ref>] [--dry-run]` | Release mode: HEAD must be `origin/main` by SHA (any branch, worktree or detached HEAD); the [release gate](#release-gate) on that commit: a passed `release-gate` status (gate `local`) or the checks workflow (gate `ci`), not inside Actions; publishes to `publish.registry` ([npmjs.org](#publishing-to-npmjsorg) packs one archive and checks it first), waits until every registry serves the version, tags `v<version>` (GH007 recovery printed when the tag push is declined), then requests `publish.notify`. `--resume` finishes a partial publication: the registries still missing the version, then the tag. [Prerelease mode](#prerelease-publishing): archives a captured commit (`HEAD` or `--ref`), bumps `X.Y.Z-<preid>.N` from the registry, skips the release gate, never tags or mutates the checkout, refuses `--dist-tag latest`, and prints the published version on the last line of stdout. |
@@ -434,18 +434,20 @@ size: {
 | `boundedModules` | `[{ pattern, maxBytes }]`: a generated module that may be present up to a size. |
 
 A module pattern is the end of the module's path (`/dist/button.js`), or a directory anywhere in it when it ends with
-`/` (`/dist/charts/`). Two installed copies of one package also fail. A module that tree shaking removes entirely does
+`/` (`/dist/charts/`). A package counts by the name in its own `package.json`, so a workspace sibling, a `link:` package
+and an `npm:` alias are found too. Two installed copies of one package also fail. A module that tree shaking removes entirely does
 not count.
 
 Bytes are what `bun build --minify --production --splitting` writes for the entry and the chunks it loads at once;
-chunks behind a dynamic `import()` are reported apart as `lazy`. Sizes from different Bun versions can differ, so pin one.
+chunks behind a dynamic `import()` are reported apart as `lazy`. CSS that a script imports counts for the composition,
+not for the bytes; give a stylesheet its own bundle to weigh it. Sizes from different Bun versions can differ, so pin one.
 
 ### Commands
 
 | Command | What it does |
 | --- | --- |
 | `package-kit size` | Checks the built package and prints the report. `--json` prints it as JSON. |
-| `package-kit size --warn-gone` | Reports exports missing since the last release as warnings only. |
+| `package-kit size --warn-gone` | Only warns about a bundle that is in the baseline but no longer configured. |
 | `package-kit size --init` | Adds reference sizes for new bundles and drops removed ones; never moves an existing reference. |
 | `package-kit size --record-audit --issue=<n>` | Makes today's sizes the audited ones. |
 
@@ -465,7 +467,7 @@ needs a new note. The reviewer of the change accepts the reason. A release drops
 
 ### On release
 
-`package-kit release` first asks whether an audit issue is open, then builds, measures and checks. A refusal comes
+`package-kit release` first asks whether the tracked audit issue is still open, then builds, measures and checks. A refusal comes
 before any file is written. Otherwise the changelog's `### Changed` gets one line per bundle:
 
 ```text
@@ -473,7 +475,10 @@ before any file is written. Otherwise the changelog's `### Changed` gets one lin
 ```
 
 A due audit opens an issue labelled `audit`, also before the first write, so a GitHub failure leaves the working tree
-unchanged. This needs a [token](#github_token) that may write issues; without a due or open audit GitHub is not contacted.
+unchanged. This needs a [token](#github_token) that may read and write issues.
+
+`openAudit` in the baseline tracks the one issue: opened, then `recorded` by `size --record-audit`, and gone once a
+release sees it closed. Without a due or tracked audit a release does not contact GitHub.
 To finish an audit: remove what is dead, duplicated or needlessly eager, build, run `size --record-audit --issue=<n>`,
 commit the baseline and close the issue.
 
@@ -481,8 +486,8 @@ commit the baseline and close the issue.
 
 ### Dependency allowlist without bundles
 
-`packedConsumer.allowedDependencies` lists every package that installing the archive may bring, transitive ones and
-peers included. `packed-consumer` fails on any other, which is enough for a small library that promises few dependencies.
+`packedConsumer.allowedDependencies` lists every package that installing the archive may bring: transitive ones, peers
+and what the archive ships in a `node_modules` of its own, each by the name in its `package.json`. `packed-consumer` fails on any other, which is enough for a small library that promises few dependencies.
 
 ## Story screenshots
 

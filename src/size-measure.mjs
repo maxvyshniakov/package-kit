@@ -8,6 +8,7 @@ import os from "node:os";
 import path from "node:path";
 import zlib from "node:zlib";
 
+import { isOwnModule, moduleOwner, normalizeModule } from "./module-owner.mjs";
 import { runtimeTarget } from "./packed-consumer.mjs";
 
 const RELATIVE_SPECIFIER = /(?:\bfrom\s*|\bimport\s*\(\s*|\bimport\s*)(["'])(\.\.?(?:\/[^"'\n]*)?)\1/g;
@@ -17,7 +18,11 @@ const gzipSize = buffer => zlib.gzipSync(buffer, { level: 9 }).length;
 const join = files => Buffer.concat(files.map(file => fs.readFileSync(file)));
 const withoutQuery = specifier => specifier.split(/[?#]/)[0];
 
-/** The files of `root` that `entry` reaches by relative imports, and the packages its stylesheets import. */
+/**
+ * The files of `root` that `entry` reaches by relative imports, and the packages its stylesheets import.
+ * In a script a comment or a string can look like an import, so one that names no file of `root` is
+ * passed over; a real one that is broken already fails the bundle.
+ */
 export function reachableFiles(entry, root) {
   const files = new Set();
   const packages = new Set();
@@ -29,7 +34,10 @@ export function reachableFiles(entry, root) {
     files.add(file);
     const follow = specifier => visit(path.resolve(path.dirname(file), withoutQuery(specifier)), file);
     if (/\.[mc]?js$/.test(file)) {
-      for (const [, , specifier] of fs.readFileSync(file, "utf8").matchAll(RELATIVE_SPECIFIER)) follow(specifier);
+      for (const [, , specifier] of fs.readFileSync(file, "utf8").matchAll(RELATIVE_SPECIFIER)) {
+        const target = path.resolve(path.dirname(file), withoutQuery(specifier));
+        if (target.startsWith(root + path.sep) && fs.existsSync(target) && fs.statSync(target).isFile()) visit(target, file);
+      }
     } else if (file.endsWith(".css")) {
       for (const [, , quoted, bare] of fs.readFileSync(file, "utf8").replace(/\/\*[\s\S]*?\*\//g, "").matchAll(CSS_IMPORT)) {
         const specifier = quoted ?? bare;
@@ -44,23 +52,21 @@ export function reachableFiles(entry, root) {
 
 /** Raw and gzipped bytes of every ./dist/ export with all it reaches: a report, never a gate. */
 export function measureExports(pkg) {
-  const dist = path.join(pkg.dir, "dist");
   return Object.fromEntries(Object.entries(pkg.manifest.exports ?? {}).flatMap(([subpath, value]) => {
     const target = runtimeTarget(value);
     if (!target?.startsWith("./dist/") || target.includes("*") || !/\.(?:[mc]?js|css)$/.test(target)) return [];
-    const { files } = reachableFiles(path.join(pkg.dir, target), dist);
+    const { files } = reachableFiles(path.join(pkg.dir, target), pkg.dir);
     const combined = join(files);
     return [[subpath, { bytes: combined.length, gzipBytes: gzipSize(combined), files: files.length }]];
   }));
 }
 
-/** A module's name in the baseline: its path in the package, or from its node_modules. Null for the consumer itself. */
+/** A module's name in the baseline: its path in the package, or after its own package's name. Null for no package. */
 export function moduleKey(id, packageDir) {
-  const own = id.startsWith(packageDir + path.sep);
-  const local = (own ? id.slice(packageDir.length) : id).replaceAll("\\", "/");
-  const at = local.lastIndexOf("/node_modules/");
-  if (at >= 0) return local.slice(at + "/node_modules/".length);
-  return own ? local.slice(1) : null;
+  const file = normalizeModule(id);
+  if (isOwnModule(file, packageDir)) return file.slice(normalizeModule(packageDir).length + 1);
+  const owner = moduleOwner(file, packageDir);
+  return owner && `${owner.name}${file.slice(owner.root.length)}`;
 }
 
 /** Splits a `bun build` metafile's outputs into those loaded with `entryFile` and those only import() reaches. */
@@ -69,7 +75,7 @@ export function splitOutputs(meta, { workDir, outDir, entryFile, name }) {
     const inOut = path.resolve(outDir, key);
     return [fs.existsSync(inOut) ? inOut : path.resolve(workDir, key), output];
   }));
-  const entries = [...outputs].filter(([, { entryPoint }]) => entryPoint && path.resolve(workDir, entryPoint) === entryFile);
+  const entries = [...outputs].filter(([file, { entryPoint }]) => !file.endsWith(".css") && entryPoint && path.resolve(workDir, entryPoint) === entryFile);
   if (entries.length !== 1) throw new Error(`bun build of "${name}" reported ${entries.length} outputs for its entry, expected 1`);
   const eager = new Set();
   const queue = [entries[0][0]];
@@ -77,7 +83,9 @@ export function splitOutputs(meta, { workDir, outDir, entryFile, name }) {
     const file = queue.shift();
     if (eager.has(file)) continue;
     eager.add(file);
-    for (const { path: specifier, kind, external } of outputs.get(file).imports ?? []) {
+    const { imports = [], cssBundle } = outputs.get(file);
+    // The stylesheets a script imports become one of its own, which loads with it.
+    for (const { path: specifier, kind, external } of [...imports, ...(cssBundle ? [{ path: cssBundle }] : [])]) {
       if (external || kind === "dynamic-import" || !specifier) continue;
       const next = [outDir, path.dirname(file), workDir].map(dir => path.resolve(dir, specifier)).find(candidate => outputs.has(candidate));
       if (!next) throw new Error(`bun build of "${name}" reported an import of ${specifier} it did not build`);
@@ -87,19 +95,20 @@ export function splitOutputs(meta, { workDir, outDir, entryFile, name }) {
   return { outputs, eager: [...eager].sort(), lazy: [...outputs.keys()].filter(file => !eager.has(file)).sort() };
 }
 
-/** The bytes each module adds to `files`, by the module's absolute path. */
-function modulesOf(files, outputs, workDir) {
+/** The bytes each module adds to `files`, by the module's absolute path, without the consumer's own source. */
+function modulesOf(files, outputs, { workDir, entryFile }) {
   const modules = {};
   for (const file of files) {
     for (const [input, { bytesInOutput }] of Object.entries(outputs.get(file).inputs ?? {})) {
       const id = path.resolve(workDir, input);
+      if (id === entryFile) continue;
       modules[id] = (modules[id] ?? 0) + bytesInOutput;
     }
   }
   return modules;
 }
 
-/** `modules` by their name in the baseline, without the consumer's own source. */
+/** `modules` by their name in the baseline. */
 function byModuleKey(modules, packageDir) {
   const bytes = {};
   for (const [id, size] of Object.entries(modules)) {
@@ -123,16 +132,18 @@ function measureScript(name, source, { workDir, packageDir, externals }) {
   if (built.error) throw built.error;
   if (built.status !== 0) throw new Error(`bun build of "${name}" failed:\n${built.stderr || built.stdout}`);
   const { outputs, eager, lazy } = splitOutputs(JSON.parse(fs.readFileSync(metaFile, "utf8")), { workDir, outDir, entryFile, name });
-  const scripts = files => join(files.filter(file => file.endsWith(".js")));
-  const combined = scripts(eager);
-  const modules = modulesOf(eager, outputs, workDir);
+  // Bytes are the scripts'; the CSS they import counts for what the bundle holds.
+  const isScript = file => file.endsWith(".js");
+  const combined = join(eager.filter(isScript));
+  const from = { workDir, entryFile };
   return {
     bytes: combined.length,
     gzipBytes: gzipSize(combined),
-    lazyBytes: scripts(lazy).length,
-    modules,
-    lazyModules: modulesOf(lazy, outputs, workDir),
-    moduleBytes: byModuleKey(modules, packageDir),
+    lazyBytes: join(lazy.filter(isScript)).length,
+    packageDir,
+    modules: modulesOf(eager, outputs, from),
+    lazyModules: modulesOf(lazy, outputs, from),
+    moduleBytes: byModuleKey(modulesOf(eager.filter(isScript), outputs, from), packageDir),
   };
 }
 
@@ -144,6 +155,7 @@ function measureStylesheet(entryFile, packageDir) {
     bytes: combined.length,
     gzipBytes: gzipSize(combined),
     lazyBytes: 0,
+    packageDir,
     // A stylesheet a package provides is left to the consumer's build; its package still counts.
     modules: { ...modules, ...Object.fromEntries(packages.map(specifier => [path.join(packageDir, "node_modules", specifier), 0])) },
     lazyModules: {},
@@ -165,11 +177,12 @@ export function measureBundles(pkg, { root, bundles, externals = [], tmp = os.tm
       const entryFile = path.resolve(packageDir, target);
       if (!fs.existsSync(entryFile)) throw new Error(`size.bundles.${name}: ${target} is not built; run the build first`);
       const specifier = JSON.stringify(entryFile);
-      const measured = target.endsWith(".css")
+      const stylesheet = target.endsWith(".css");
+      if (stylesheet && spec.source) throw new Error(`size.bundles.${name}: source cannot be used with a stylesheet entry`);
+      const measured = stylesheet
         ? measureStylesheet(entryFile, packageDir)
         : measureScript(name, spec.source ? spec.source(entryFile) : `export * from ${specifier};\n`, { workDir, packageDir, externals });
-      const own = id => id.startsWith(packageDir + path.sep) && !id.slice(packageDir.length).includes("/node_modules/");
-      if (!Object.keys(measured.modules).some(own)) throw new Error(`size.bundles.${name} holds no module of ${pkg.name}; its source uses nothing from the package`);
+      if (!Object.keys(measured.modules).some(id => isOwnModule(id, packageDir))) throw new Error(`size.bundles.${name} holds no module of ${pkg.name}; its source uses nothing from the package`);
       return [name, measured];
     }));
   } finally {

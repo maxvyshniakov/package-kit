@@ -71,7 +71,7 @@ test("a jump fails until a note for this release covers it", () => {
   assert.equal(withNotes(note).bundles.full.jump, "covered");
   assert.match(withNotes({ ...note, coversBytes: 109_999 }).failures[0], /covers 109999 B/);
   assert.match(withNotes({ ...note, release: "0.1.0" }).failures[0], /is for release 0\.1\.0, not 0\.2\.0/);
-  assert.match(withNotes({ ...note, reason: "" }).failures[0], /needs coversBytes, date/);
+  for (const reason of ["", "why", "  ok  "]) assert.match(withNotes({ ...note, reason }).failures[0], /needs coversBytes, date/);
   assert.match(withNotes({ ...note, bundle: "other" }).failures[0], /no jump note/);
   // Bytes are only a report without the jump rule; the modules that grew are named either way.
   assert.deepEqual(check(jumped, baselineOf(), { jump: null }).failures, []);
@@ -125,7 +125,11 @@ test("a release moves the reference and drops the notes but not the audit; recor
 
   const audited = auditedBaseline(grown, after, { issue: null, date: "2026-02-02" });
   assert.deepEqual(audited.lastAudit, { issue: 5, date: "2026-02-02", consumers: { full: 110_000, light: 9_000 } });
-  assert.equal(audited.openAudit, null);
+  assert.deepEqual(audited.openAudit, { ...openAudit, recorded: "2026-02-02" }, "tracked until a release sees it closed");
+  // Recording again, now without the number, neither loses the issue nor lifts the refusal.
+  const again = auditedBaseline(grown, audited, { issue: null, date: "2026-02-03" });
+  assert.deepEqual([again.lastAudit.issue, again.openAudit.issue, again.openAudit.recorded], [5, 5, "2026-02-03"]);
+  assert.equal(auditedBaseline(grown, before, { issue: null, date: "2026-02-02" }).openAudit, null, "an audit without an issue");
   assert.equal(audited.release, "0.3.0");
 });
 
@@ -166,4 +170,19 @@ test("size arguments: an unknown one, and options without their command, are ref
   for (const args of [["--update"], ["--issue=0", "--record-audit"], ["--date=today", "--record-audit"]]) assert.throws(() => parseSizeArgs(args), /unknown argument/);
   assert.throws(() => parseSizeArgs(["--issue=7"]), /belong to --record-audit/);
   assert.throws(() => parseSizeArgs(["--init", "--record-audit"]), /separate steps/);
+});
+
+test("a bounded module of unknown size fails its bound", () => {
+  const spec = { allowedPackages: [], boundedModules: [{ pattern: "/table.js", maxBytes: 4_096 }] };
+  const failures = compositionFailures("full", bundle({ modules: { [own]: 1, "/repo/dist/table.js": NaN } }), spec);
+  assert.match(failures.join("\n"), /holds an unknown number of bytes of \/table\.js/);
+});
+
+test("a rule that cannot work as written is refused with the config", () => {
+  const issues = (spec, extra = {}) => configIssues({ size: { bundles: { full: { allowedPackages: [], ...spec } }, ...extra } }).join("\n");
+  assert.match(issues({ boundedModules: [{ pattern: "/a.js", maxBytes: 0 }] }), /boundedModules must be/);
+  assert.match(issues({ boundedModules: [{ pattern: "/a.js", maxBytes: 5, maxGzip: 2 }] }), /unknown key size\.bundles\.full\.boundedModules\[0\]\.maxGzip/);
+  assert.match(issues({ entry: "./styles.css", source: () => "" }), /source cannot be used with a stylesheet entry/);
+  assert.match(issues({}, { build: [] }), /size\.build must be a command array/);
+  assert.equal(issues({ boundedModules: [{ pattern: "/a.js", maxBytes: 1 }] }, { build: ["make"] }), "");
 });
