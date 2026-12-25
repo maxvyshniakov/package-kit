@@ -28,6 +28,31 @@ test("URL helpers and authHeaders format GitHub API and registry requests", () =
   });
 });
 
+test("client reads, lists and creates issues, and says which call failed", async () => {
+  const seen = [];
+  const issue = { number: 7, state: "open", title: "Audit", html_url: "https://example.test/7", body: "ignored" };
+  const responses = [issue, [issue, { ...issue, number: 8, pull_request: {} }], { ...issue, number: 9 }];
+  const fetch = async (url, { method = "GET", body } = {}) => {
+    seen.push([method, url, body && JSON.parse(body)]);
+    return { ok: true, status: 200, json: async () => responses[seen.length - 1] };
+  };
+  const github = client({ token: "tok", repository: "acme/widgets", fetch });
+  const read = { number: 7, state: "open", title: "Audit", url: "https://example.test/7" };
+  assert.deepEqual(await github.issue(7), read);
+  assert.deepEqual(await github.openIssues("size audit"), [read], "a pull request is not an issue");
+  assert.equal((await github.createIssue({ title: "Audit", body: "text", labels: ["audit"] })).number, 9);
+  assert.deepEqual(seen, [
+    ["GET", "https://api.github.com/repos/acme/widgets/issues/7", undefined],
+    ["GET", "https://api.github.com/repos/acme/widgets/issues?state=open&labels=size%20audit&per_page=100", undefined],
+    ["POST", "https://api.github.com/repos/acme/widgets/issues", { title: "Audit", body: "text", labels: ["audit"] }],
+  ]);
+
+  const refused = client({ token: "tok", repository: "acme/widgets", fetch: async () => ({ ok: false, status: 403, statusText: "Forbidden" }) });
+  await assert.rejects(refused.issue(7), /issue #7 lookup failed: 403 Forbidden/);
+  await assert.rejects(refused.openIssues("audit"), /open issue lookup failed: 403/);
+  await assert.rejects(refused.createIssue({ title: "Audit" }), /opening the issue "Audit" failed: 403/);
+});
+
 test("client sends expected URLs, methods, headers, and bodies for every GitHub endpoint", async () => {
   const seen = [];
   const jsonResponse = (body, { ok = true, status = 200, statusText = "OK" } = {}) => ({

@@ -28,10 +28,12 @@ export function dispatchUrl({ repository, workflow }) {
   return `${API_BASE}/repos/${repository}/actions/workflows/${workflow}/dispatches`;
 }
 
+const issueOf = ({ number, state, title, html_url: url }) => ({ number, state, title, url });
+
 /**
  * A GitHub HTTP client with an injectable `fetch`. `repository` may be a
  * `"owner/name"` string or a lazy `() => "owner/name"` getter (only needed
- * for repository-scoped calls: statuses, postStatus, hasCommit, workflowRuns).
+ * for repository-scoped calls: statuses, postStatus, hasCommit, workflowRuns, issues).
  */
 export function client({ token, repository, fetch: fetcher = globalThis.fetch } = {}) {
   const repo = () => {
@@ -104,6 +106,30 @@ export function client({ token, repository, fetch: fetcher = globalThis.fetch } 
       const response = await fetcher(repoUrl(""), { headers: apiHeaders(token) });
       if (!response.ok) throw new Error(`repository lookup failed: ${response.status} ${response.statusText}`);
       return response.json();
+    },
+
+    /** One issue: { number, state ("open" or "closed"), title, url }. */
+    async issue(number) {
+      const response = await fetcher(repoUrl(`/issues/${number}`), { headers: apiHeaders(token) });
+      if (!response.ok) throw new Error(`issue #${number} lookup failed: ${response.status} ${response.statusText}`);
+      return issueOf(await response.json());
+    },
+
+    /** The open issues with `label`, pull requests left out. */
+    async openIssues(label) {
+      const response = await fetcher(repoUrl(`/issues?state=open&labels=${encodeURIComponent(label)}&per_page=100`), { headers: apiHeaders(token) });
+      if (!response.ok) throw new Error(`open issue lookup failed: ${response.status} ${response.statusText}`);
+      return (await response.json()).filter(item => !item.pull_request).map(issueOf);
+    },
+
+    async createIssue({ title, body, labels }) {
+      const response = await fetcher(repoUrl("/issues"), {
+        method: "POST",
+        headers: apiHeaders(token, { "Content-Type": "application/json" }),
+        body: JSON.stringify({ title, body, labels }),
+      });
+      if (!response.ok) throw new Error(`opening the issue "${title}" failed: ${response.status} ${response.statusText}`);
+      return issueOf(await response.json());
     },
 
     async registryMetadata(name) {

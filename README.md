@@ -16,6 +16,7 @@ package, while generic verification (`[[checks.steps]]`, `lanefather verify`) an
 | Package tarballs break consumers in plain Node or strict TS | `packed-consumer` packs one archive, installs it in a temp consumer, imports every entrypoint and runs type/probe checks. |
 | Shipped changes miss changelog entries | `commit-msg` and `check-changelog-entries` enforce `## Unreleased` entries or `Changelog: none` for configured paths. |
 | Flaky sleeps and timing asserts creep into test suites | `test-hygiene` enforces shrink-only rules over tracked tests and browser checks. |
+| A bundle quietly gains a package or grows release by release | `size` checks which packages and modules each bundle may hold, asks for a reviewed note on a jump, and a release opens an audit issue on growth. |
 | GitHub Actions workflows drift across libraries | Reusable `verify.yml`, `browser.yml`, `verified-tree.yml`, `deploy-storybook.yml`, `release.yml` and `update-package-kit.yml` stay pinned to the kit tag. |
 
 It is useful for a library or a family of libraries sharing Bun, Git and GitHub-based publishing. Tests and builds
@@ -190,6 +191,7 @@ the `pre-push` / `reference-transaction` hooks (`lanefather hooks sync`). Packag
 | Check configuration, hooks and workflow pins | `package-kit check` |
 | Sync/install the `commit-msg` changelog guard | `package-kit hooks sync` / `hooks install` |
 | Validate the packed package in a consumer | `package-kit packed-consumer` |
+| Check what each bundle holds and weighs | `package-kit size` ([Bundle sizes](docs/reference.md#bundle-sizes)) |
 | Check changelog entries of a commit range | `package-kit check-changelog-entries <base>..<head>` |
 | Cut versions and changelogs | `package-kit release` |
 | Verify an exact release revision | `package-kit release-gate <ref>` |

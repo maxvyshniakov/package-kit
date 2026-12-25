@@ -19,6 +19,7 @@
 //   packedConsumer: {
 //     versionSources: ["package.json", "apps/storybook/package.json"], // where exact versions are pinned
 //     dependencies: ["vite"], devDependencies: ["@types/node"],     // more consumer packages, at their pins
+//     allowedDependencies: ["clsx"],                                 // every package an install may bring, transitive ones too
 //     types: false,                                                  // the packages ship no declarations
 //     probes: [async ({ consumerDir, run, ok, fail, writeFile, pinned, packages, args }) => {}],
 //   }
@@ -106,6 +107,40 @@ export function pinnedVersions(manifests) {
     if (!version) throw new Error(`No version of ${name} is declared in the repository manifests.`);
     return version;
   };
+}
+
+/**
+ * Every package installing `name` in `consumerDir` brings, transitive ones too, by name with
+ * the package that asks for it first. The package's own peers count, optional ones included:
+ * they are part of what it asks of an application. Further down only required peers do.
+ */
+export function installedDependencies(consumerDir, name) {
+  const locate = (dependency, from) => {
+    for (let dir = from; ; dir = path.dirname(dir)) {
+      const candidate = path.join(dir, "node_modules", dependency);
+      if (fs.existsSync(path.join(candidate, "package.json"))) return fs.realpathSync(candidate);
+      if (dir === path.dirname(dir)) return undefined;
+    }
+  };
+  const start = locate(name, consumerDir);
+  if (!start) throw new Error(`${name} is not installed in ${consumerDir}`);
+  const found = new Map();
+  const visited = new Set();
+  const queue = [{ dir: start, by: name }];
+  while (queue.length) {
+    const { dir, by } = queue.shift();
+    if (visited.has(dir)) continue;
+    visited.add(dir);
+    const { dependencies = {}, optionalDependencies = {}, peerDependencies = {}, peerDependenciesMeta = {} } = readJson(path.join(dir, "package.json"));
+    const peers = Object.keys(peerDependencies).filter(peer => dir === start || !peerDependenciesMeta[peer]?.optional);
+    for (const dependency of new Set([...Object.keys(dependencies), ...Object.keys(optionalDependencies), ...peers])) {
+      if (!found.has(dependency)) found.set(dependency, by);
+      const installed = locate(dependency, dir);
+      if (installed) queue.push({ dir: installed, by: dependency });
+    }
+  }
+  found.delete(name);
+  return found;
 }
 
 function run(command, argv, options = {}) {
@@ -228,6 +263,16 @@ export async function runPackedConsumer(config, { keep = false, args = [], tarba
     const install = run("bun", ["install", "--no-progress"], { cwd: consumerDir });
     if (install.status !== 0) throw new Error(`bun install failed in the consumer:\n${install.stdout}\n${install.stderr}`);
     ok("installed the archives");
+
+    if (options.allowedDependencies) {
+      console.log("\nDependencies");
+      const allowed = new Set([...names, ...options.allowedDependencies]);
+      for (const { name } of packages) {
+        const refused = [...installedDependencies(consumerDir, name)].filter(([dependency]) => !allowed.has(dependency));
+        if (refused.length) fail(`installing ${name} brings package(s) outside packedConsumer.allowedDependencies: ${refused.map(([dependency, by]) => `${dependency} (from ${by})`).join(", ")}`);
+        else ok(`installing ${name} brings only ${options.allowedDependencies.join(", ") || "itself"}`);
+      }
+    }
 
     console.log("\nPlain Node imports");
     const specifiers = packages.flatMap(pkg => entrySpecifiers(pkg.manifest));

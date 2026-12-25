@@ -12,15 +12,17 @@ import path from "node:path";
 
 import { formatChangelog, nextVersion, parseChangelog } from "./changelog.mjs";
 import { MANIFEST_FILE, releasedPackages } from "./packages.mjs";
+import { prepareSizeRelease, withChangedLines } from "./size.mjs";
 
-export function cutRelease(changelog, { version, date }) {
+/** `lines` are added to the release's "### Changed": the bundle sizes, when the repository measures them. */
+export function cutRelease(changelog, { version, date, lines = [] }) {
   const parsed = parseChangelog(changelog);
   if (parsed.errors.length) throw new Error(`changelog is malformed:\n  ${parsed.errors.join("\n  ")}`);
   if (!parsed.unreleased.trim()) throw new Error('"## Unreleased" has no entries to release');
   return formatChangelog({
     ...parsed,
     unreleased: "",
-    releases: [{ version, date, body: parsed.unreleased }, ...parsed.releases],
+    releases: [{ version, date, body: lines.length ? withChangedLines(parsed.unreleased, lines) : parsed.unreleased }, ...parsed.releases],
   });
 }
 
@@ -44,7 +46,7 @@ export function releaseRequests(requests, packages) {
   });
 }
 
-export async function runRelease(config, args) {
+export async function runRelease(config, args, { size: sizeDeps = {} } = {}) {
   const date = args.find(arg => arg.startsWith("--date="))?.slice("--date=".length) ?? today();
   if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) throw new Error(`--date must be YYYY-MM-DD, got ${date}`);
   const requests = args.filter(arg => !arg.startsWith("--"));
@@ -72,12 +74,29 @@ export async function runRelease(config, args) {
   for (const { pkg, version } of planned) {
     if (hasLockfile) lockfile = pkg.withLockfileVersion(lockfile, version);
   }
+
+  // The size gate refuses here, before the first write; its audit issue is opened
+  // before it too, so a GitHub failure leaves no half-cut release.
+  const size = await prepareSizeRelease(config, { ...sizeDeps, released: planned.map(({ pkg, version }) => ({ name: pkg.name, version })), date });
+  if (size?.failures.length) {
+    console.error("Release refused by the size gate; nothing was written:");
+    for (const failure of size.failures) console.error(`  ${failure}`);
+    return 1;
+  }
+  const writeSizeBaseline = await size?.openAudit();
+  if (size) {
+    const release = planned.find(({ pkg }) => pkg.name === size.name);
+    release.changelog = cutRelease(fs.readFileSync(release.changelogPath, "utf8"), { version: release.version, date, lines: size.lines });
+  }
+
   for (const { pkg, manifestPath, manifest, version, changelogPath, changelog } of planned) {
     fs.writeFileSync(changelogPath, changelog);
     fs.writeFileSync(manifestPath, manifest);
     console.log(`${pkg.name} ${pkg.version} -> ${version} (${date})`);
   }
   if (hasLockfile) fs.writeFileSync(lockfilePath, lockfile);
+  writeSizeBaseline?.();
+  for (const line of size?.lines ?? []) console.log(line.slice("- ".length));
   // The quick start names each archive by version.
   const quickStartPath = config.changelog.quickStart && path.join(root, config.changelog.quickStart);
   if (quickStartPath && fs.existsSync(quickStartPath)) {

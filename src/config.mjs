@@ -7,6 +7,7 @@
 //     hooks: { managed: ["commit-msg"] },
 //     release: { gate: "local", slots: 1, browser: false, afterCut({ root, packages }) {} },
 //     packedConsumer: { ... },
+//     size: { bundles: { full: { allowedPackages: [] } }, externals: ["react"] },
 //     shoot: { url: "http://127.0.0.1:6010", storybookDir: "apps/storybook", slots: 1 },
 //   };
 //
@@ -55,7 +56,8 @@ export const CONFIG_KEYS = {
   changelog: ["quickStart", "peerScope", "paths"],
   release: ["gate", "slots", "browser", "afterCut"],
   hooks: ["managed"],
-  packedConsumer: ["versionSources", "dependencies", "devDependencies", "types", "probes"],
+  packedConsumer: ["versionSources", "dependencies", "devDependencies", "types", "allowedDependencies", "probes"],
+  size: ["package", "bundles", "externals", "baseline", "build", "jump", "audit"],
   shoot: ["url", "storybookDir", "slots"],
   testHygiene: [
     "baseline", "extraBaseline", "tests", "exclude", "perfSuite",
@@ -67,6 +69,9 @@ export const CONFIG_KEYS = {
 
 /** The keys of each publish.notify target. */
 export const NOTIFY_KEYS = ["repository", "workflow", "ref"];
+
+/** The keys of each size.bundles entry. */
+export const BUNDLE_KEYS = ["entry", "source", "allowedPackages", "allowedLazyPackages", "requiredModules", "lazyModules", "excludedModules", "boundedModules"];
 
 /** The registries publish.registry names: one, or a list published in order. */
 export const PUBLISH_REGISTRIES = ["github", "npm"];
@@ -158,7 +163,9 @@ export function configIssues(raw) {
       });
     }
   }
-  issues.push(...publishValueIssues(raw.publish), ...releaseValueIssues(raw.release));
+  issues.push(...publishValueIssues(raw.publish), ...releaseValueIssues(raw.release), ...sizeValueIssues(raw.size));
+  const allowed = raw.packedConsumer?.allowedDependencies;
+  if (allowed !== undefined && !isNameList(allowed)) issues.push("packedConsumer.allowedDependencies must be an array of package names");
   return issues;
 }
 
@@ -175,6 +182,51 @@ function releaseValueIssues(release) {
     && !(Array.isArray(browser) && browser.length > 0 && browser.every(item => typeof item === "string" && item.length > 0))
   ) {
     issues.push(`release.browser must be a boolean or a non-empty command array of strings, got ${JSON.stringify(browser)}`);
+  }
+  return issues;
+}
+
+const isNameList = value => Array.isArray(value) && value.every(item => typeof item === "string" && item.length > 0);
+
+// A mistyped rule would leave the gate open without a word, so every key and value is checked.
+function sizeValueIssues(size) {
+  if (!isPlainObject(size)) return [];
+  const issues = [];
+  const { bundles, externals, build, jump, audit } = size;
+  for (const key of ["package", "baseline"]) {
+    if (size[key] !== undefined && (typeof size[key] !== "string" || !size[key])) issues.push(`size.${key} must be a non-empty string`);
+  }
+  if (externals !== undefined && !isNameList(externals)) issues.push("size.externals must be an array of package names");
+  if (build !== undefined && build !== false && !(isNameList(build) && build.length)) issues.push("size.build must be a command array of strings or false");
+  for (const [key, limit] of Object.entries({ jump, audit })) {
+    if (limit === undefined || limit === false) continue;
+    if (!isPlainObject(limit)) issues.push(`size.${key} must be false or { percent, bytes }`);
+    else for (const [part, value] of Object.entries(limit)) {
+      if (!["percent", "bytes"].includes(part)) issues.push(unknownKeyMessage(`size.${key}.${part}`, ["percent", "bytes"]));
+      else if (!(Number.isFinite(value) && value >= 0)) issues.push(`size.${key}.${part} must be a number of 0 or more`);
+    }
+  }
+  if (!isPlainObject(bundles) || !Object.keys(bundles).length) return [...issues, "size.bundles must name at least one bundle"];
+  for (const [name, spec] of Object.entries(bundles)) {
+    const at = `size.bundles.${name}`;
+    if (!/^[\w-]+$/.test(name)) issues.push(`${at}: a bundle name holds only letters, digits, "-" and "_"`);
+    if (!isPlainObject(spec)) {
+      issues.push(`${at} must be an object`);
+      continue;
+    }
+    for (const [key, value] of Object.entries(spec)) {
+      if (!BUNDLE_KEYS.includes(key)) issues.push(unknownKeyMessage(`${at}.${key}`, BUNDLE_KEYS));
+      else if (key === "entry") {
+        if (typeof value !== "string" || !value.startsWith(".")) issues.push(`${at}.entry must be an exports subpath such as "." or "./styles.css"`);
+      } else if (key === "source") {
+        if (typeof value !== "function") issues.push(`${at}.source must be a function of the entry's path that returns a module's text`);
+      } else if (key === "boundedModules") {
+        const valid = Array.isArray(value) && value.every(item => isPlainObject(item) && typeof item.pattern === "string" && item.pattern && Number.isInteger(item.maxBytes) && item.maxBytes > 0);
+        if (!valid) issues.push(`${at}.boundedModules must be an array of { pattern, maxBytes }`);
+      } else if (!isNameList(value)) issues.push(`${at}.${key} must be an array of strings`);
+    }
+    // Without the list nothing says what the bundle may hold: an empty one is a rule too.
+    if (!Object.hasOwn(spec, "allowedPackages")) issues.push(`${at}.allowedPackages is required ([] allows no package)`);
   }
   return issues;
 }

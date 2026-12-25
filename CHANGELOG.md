@@ -7,6 +7,9 @@ Versions and release rules: [README.md](README.md#versioning).
 ### Added
 
 - `test-hygiene`: add opt-in consumer rules (`testHygiene.consumer: true`) over application sources: `eslint-disable-reason` flags `eslint-disable*` comments without `-- <reason>`, and `package-override` flags `[data-slot=...]` selectors, private package custom properties (`--sk-*`) and `!important` unless marked `UPSTREAM(owner/repo#N)` for a third-party package. Existing findings go into a shrink-only `consumer-hygiene-baseline.json` that requires a reason per rule (`--init --reason "<why>"`); `publicHooks`, `privateProperties`, `ownedOwners`, `consumerFiles`, `consumerExclude` and `consumerBaseline` configure them (#44).
+- `size`: check what a package's bundles hold and weigh. Each bundle in `size.bundles` has a package allowlist and optional required, lazy, excluded and size-bounded modules; bytes are a report, except a jump above 5% (and 5,000 B) since the last release, which needs a `jumpNotes` entry. `release` refuses on a failed check or an open audit issue before it writes anything, adds the sizes to the changelog, and opens an audit issue when a bundle grew 5% since the last audit. Off without a `size` section ([Bundle sizes](docs/reference.md#bundle-sizes)).
+- `packed-consumer`: `packedConsumer.allowedDependencies` fails on any package that installing the archive brings beyond the list.
+- The GitHub client reads, lists and creates issues.
 
 ### Fixed
 

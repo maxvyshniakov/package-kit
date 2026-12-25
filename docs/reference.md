@@ -76,7 +76,12 @@ export default {
   packedConsumer: {
     versionSources: ["packages/sid-kit/package.json", "package.json"], // exact pins for consumer packages
     dependencies: ["vite"],
+    allowedDependencies: ["tiny-lib"], // every package installing the archive may bring; default: not checked
     probes: [async ({ consumerDir, run, ok, fail, writeFile, pinned }) => {}],
+  },
+  size: {            // Bundle sizes; default none, off
+    bundles: { full: { allowedPackages: ["tiny-lib"] } },
+    externals: ["react", "react-dom"],
   },
   shoot: {
     url: "http://127.0.0.1:6010",
@@ -118,7 +123,8 @@ The keys are `CONFIG_KEYS` and `NOTIFY_KEYS` in `src/config.mjs`; a test keeps t
 | `check-changelogs [--release]` | Changelog format (including one `### <Heading>` of each kind per release, and rejecting `- Breaking:` outside `### Breaking`), version agreement (`package.json`, the newest release, `bun.lock`, quick start archives) and peer ranges. `--release`: no unreleased entries. |
 | `check-changelog-entries <base>..<head>` | The [changelog-entry guard](#changelog-entries) on every commit of the range. Without `changelog.paths`, nothing. |
 | `commit-msg <message file>` | Runs from `.githooks/commit-msg`: the same guard on the commit being made. Skip once with `git commit --no-verify`. |
-| `release [<package>:]<patch\|minor\|major\|x.y.z> [--date=]` | Cuts `## Unreleased` into a version; sets `package.json`, `bun.lock` and the quick start. |
+| `size [--json] [--warn-gone]` / `size --init` / `size --record-audit [--issue=<n>] [--date=]` | Checks what each bundle of `size.bundles` holds and weighs, after a build ([Bundle sizes](#bundle-sizes)). |
+| `release [<package>:]<patch\|minor\|major\|x.y.z> [--date=]` | Cuts `## Unreleased` into a version; sets `package.json`, `bun.lock` and the quick start. With `size`, it first passes the [size gate](#on-release). |
 | `release-gate [<ref>] [--rerun \| --rerun-failed] [--no-attest]` | The local [release gate](#release-gate) on a commit (default `HEAD`): refuses when the loaded kit is older than the target commit's pinned version, then runs a clean worktree, frozen install, `verify --release`, and the browser verification leg with Chromium in software compositing; records the commit status `Library checks (local, <os>-<arch>)`, such as `(local, darwin-arm64)`, and per-commit outcome state in `.git/package-kit-gate/<sha>.state.json`. `--rerun-failed` retries from the failed leg, skipping already-passed legs and classifying the retry (`flaky-under-load`, `flaky`, `regression`, `changed-failure`, `unknown-failure`). `--mode` prints `release.gate`. |
 | `ci-gate` | In a workflow job that needs the checks (`deploy-storybook.yml`): writes `run=true` under gate `local`, or under gate `ci` when every job in `PACKAGE_KIT_NEEDS` (the caller's `toJSON(needs)`) passed. |
 | `publish [--resume]` / `publish --prerelease <preid> --dist-tag <tag> [--ref <ref>] [--dry-run]` | Release mode: HEAD must be `origin/main` by SHA (any branch, worktree or detached HEAD); the [release gate](#release-gate) on that commit: a passed `release-gate` status (gate `local`) or the checks workflow (gate `ci`), not inside Actions; publishes to `publish.registry` ([npmjs.org](#publishing-to-npmjsorg) packs one archive and checks it first), waits until every registry serves the version, tags `v<version>` (GH007 recovery printed when the tag push is declined), then requests `publish.notify`. `--resume` finishes a partial publication: the registries still missing the version, then the tag. [Prerelease mode](#prerelease-publishing): archives a captured commit (`HEAD` or `--ref`), bumps `X.Y.Z-<preid>.N` from the registry, skips the release gate, never tags or mutates the checkout, refuses `--dist-tag latest`, and prints the published version on the last line of stdout. |
@@ -378,6 +384,105 @@ Package-Kit's own repository uses `.lanefather.toml` (`[[checks.steps]]`) for lo
 `.githooks/pre-push`, plus `scripts/verify.mjs` for GitHub-hosted CI runners. Its task-worktree process is in
 [orchestration](agents/orchestration.md); the explicit-SHA push, pre-push gate and CI procedure is in
 [publishing](agents/publishing.md).
+
+## Bundle sizes
+
+A repository with a `size` section measures the bundles it names. Without one nothing here runs, and `release` works as
+before.
+
+Three rules, from hard to soft:
+
+1. **Composition fails the check.** A bundle may hold only the packages in its allowlist, must keep the modules it is
+   named for, and must not hold the ones it excludes.
+2. **A jump needs a reviewed reason.** Bytes are a report, except growth of more than 5% and at least 5,000 B since the
+   last release, which fails until `jumpNotes` explains it.
+3. **Slow growth opens an audit.** A release that is 5% or more, and at least 5,000 B, above the last audit opens an
+   issue. The next release is refused while that issue is open.
+
+```js
+size: {
+  package: "@scope/library",         // needed only when the repository releases several packages
+  externals: ["react", "react-dom"], // left out of every bundle, with their subpaths
+  bundles: {
+    // The whole package: `export * from` the entry.
+    full: { allowedPackages: ["tiny-lib"], allowedLazyPackages: ["heavy-lib"] },
+    // One import an application makes. `source` gets the entry's absolute path.
+    button: {
+      source: entry => `import { Button } from ${JSON.stringify(entry)}; console.log(Button);`,
+      allowedPackages: [],
+      requiredModules: ["/dist/button.js"],
+      excludedModules: ["/dist/dialog.js", "/dist/charts/"],
+    },
+    styles: { entry: "./styles.css", allowedPackages: [] },
+  },
+  baseline: "size-baseline.json",    // default
+  build: ["bun", "run", "build"],    // what a release runs before it measures (default); false: the build is current
+  jump: { percent: 5, bytes: 5000 }, // default; false: no jump check
+  audit: { percent: 5, bytes: 5000 },// default; false: no audit, and a release never contacts GitHub for it
+},
+```
+
+| Bundle key | Meaning |
+| --- | --- |
+| `entry` | The export it measures (default `"."`). A `.css` export is measured with its `@import`s. |
+| `source` | A function returning the module to bundle. Default: `export * from` the entry. |
+| `allowedPackages` | Required. Every npm package the bundle may hold, `[]` for none. |
+| `allowedLazyPackages` | Packages that only a dynamic `import()` may load, beyond `allowedPackages`. |
+| `requiredModules` | Must load with the entry, or the bundle no longer measures what it names. |
+| `lazyModules` | Must not load with the entry; a dynamic `import()` may load them. |
+| `excludedModules` | Must not be in the bundle at all, lazy chunks included. |
+| `boundedModules` | `[{ pattern, maxBytes }]`: a generated module that may be present up to a size. |
+
+A module pattern is the end of the module's path (`/dist/button.js`), or a directory anywhere in it when it ends with
+`/` (`/dist/charts/`). Two installed copies of one package also fail. A module that tree shaking removes entirely does
+not count.
+
+Bytes are what `bun build --minify --production --splitting` writes for the entry and the chunks it loads at once;
+chunks behind a dynamic `import()` are reported apart as `lazy`. Sizes from different Bun versions can differ, so pin one.
+
+### Commands
+
+| Command | What it does |
+| --- | --- |
+| `package-kit size` | Checks the built package and prints the report. `--json` prints it as JSON. |
+| `package-kit size --warn-gone` | Reports exports missing since the last release as warnings only. |
+| `package-kit size --init` | Adds reference sizes for new bundles and drops removed ones; never moves an existing reference. |
+| `package-kit size --record-audit --issue=<n>` | Makes today's sizes the audited ones. |
+
+### The baseline
+
+`size-baseline.json` is committed. `release` rewrites the sizes, so nobody edits them by hand; the one part to edit is
+`jumpNotes`:
+
+```json
+"jumpNotes": [
+  { "bundle": "full", "coversBytes": 131000, "release": "1.4.0", "date": "2026-01-15", "reason": "keyboard navigation" }
+]
+```
+
+`release` is the release the growth is measured from, and `coversBytes` the size the note accepts: a bundle above it
+needs a new note. The reviewer of the change accepts the reason. A release drops the notes.
+
+### On release
+
+`package-kit release` first asks whether an audit issue is open, then builds, measures and checks. A refusal comes
+before any file is written. Otherwise the changelog's `### Changed` gets one line per bundle:
+
+```text
+- Bundle `full`: 128400 B, 41200 B gzip (+900 B / +0.71% vs 1.4.0; grew: dist/table.js +610 B).
+```
+
+A due audit opens an issue labelled `audit`, also before the first write, so a GitHub failure leaves the working tree
+unchanged. This needs a [token](#github_token) that may write issues; without a due or open audit GitHub is not contacted.
+To finish an audit: remove what is dead, duplicated or needlessly eager, build, run `size --record-audit --issue=<n>`,
+commit the baseline and close the issue.
+
+`size` is not a check by itself: run it after the build, as a step of your verification.
+
+### Dependency allowlist without bundles
+
+`packedConsumer.allowedDependencies` lists every package that installing the archive may bring, transitive ones and
+peers included. `packed-consumer` fails on any other, which is enough for a small library that promises few dependencies.
 
 ## Story screenshots
 

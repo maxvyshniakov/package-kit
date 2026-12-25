@@ -19,6 +19,10 @@ const USAGE = `Usage: package-kit <command>
   check-changelog-entries <base>..<head>
                                    each commit changing changelog.paths adds an Unreleased line or says "Changelog: none"
   commit-msg <message file>        the commit-msg hook: the same check on the commit being made
+  size [--json] [--warn-gone]      what each bundle of size.bundles holds and weighs, after a build
+  size --init                      reference sizes for new bundles
+  size --record-audit [--issue=<n>] [--date=YYYY-MM-DD]
+                                   today's sizes are the audited ones
   release [<package>:]<level> [--date=YYYY-MM-DD]
   release-gate [<ref>] [--rerun | --rerun-failed] [--no-attest]
                                    the local release gate on a commit (default HEAD); records its commit status
@@ -126,6 +130,10 @@ export async function main([command, ...args]) {
     case "commit-msg": {
       const { runCommitMsg } = await import("./changelog-entries.mjs");
       return runCommitMsg(config, args);
+    }
+    case "size": {
+      const { runSize } = await import("./size.mjs");
+      return runSize(config, args);
     }
     case "release": {
       const { runRelease } = await import("./release.mjs");

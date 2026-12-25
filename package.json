@@ -19,6 +19,7 @@
     "./release": "./src/release.mjs",
     "./safari": "./src/safari.mjs",
     "./shoot": "./src/shoot.mjs",
+    "./size": "./src/size.mjs",
     "./test-hygiene": "./src/test-hygiene.mjs",
     "./package.json": "./package.json",
     "./safari-background": "./src/safari-background/index.mjs",
