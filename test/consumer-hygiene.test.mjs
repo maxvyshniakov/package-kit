@@ -283,3 +283,23 @@ test("browser checks may query slots but still need reasons for eslint-disable",
   assert.deepEqual(Object.keys(findings["package-override"]), ["scripts/build.mjs"]);
   assert.deepEqual(lines(findings["eslint-disable-reason"]["scripts/check-dialog.mjs"]), [2]);
 });
+
+test("UPSTREAM covers a multi-line literal opened on its line, and a rule inside a template", () => {
+  const at = (file, text) => lines(packageOverrideFindings(file, text));
+  const rule = '  [data-slot="toast"] { margin: 0 !important; }';
+  const mark = "UPSTREAM(emilkowalski/sonner#42)";
+  assert.deepEqual(at("a.ts", `// ${mark}\nconst css = \`\n${rule}\n\`;\nconst b = "[data-slot=card]";\n`), [5]);
+  assert.deepEqual(at("a.ts", `const css = \`\n  /* ${mark} */\n${rule}\n${rule}\n\`;\n`), [4, 4]);
+  assert.deepEqual(at("a.ts", `const css = \`\n  /* ${mark} */\n  .t { top: \${y} !important;\n    left: 0 !important; }\n\`;\n`), []);
+  assert.deepEqual(at("a.ts", `// UPSTREAM(maxvyshniakov/sid-kit#7)\nconst css = \`\n${rule}\n\`;\n`), [3, 3]);
+  assert.deepEqual(at("a.tsx", `{/* ${mark} */}\n<Toaster className="\n  [&_[data-slot=toast]]:m-0\n" />;\n`), []);
+});
+
+test("Sass and Less interpolation is not a nested block", () => {
+  const mark = "/* UPSTREAM(emilkowalski/sonner#42) */";
+  const at = (file, text) => lines(packageOverrideFindings(file, text));
+  assert.deepEqual(at("src/a.scss", `${mark}\n.toast {\n  margin: #{$gap} !important;\n}\n`), []);
+  assert.deepEqual(at("src/a.scss", `${mark}\n.toast-#{$name} {\n  margin: 0 !important;\n}\n.b { top: 0 !important; }\n`), [5]);
+  assert.deepEqual(at("src/a.less", `${mark}\n.toast-@{name} {\n  margin: 0 !important;\n}\n`), []);
+  assert.deepEqual(at("src/a.scss", `${mark}\n.toast {\n  .b { margin: #{$gap} !important; }\n}\n`), [3], "a nested rule still is");
+});

@@ -192,8 +192,9 @@ lets the test go on. `test-hygiene` recognises the helper by its name. (Package-
 
 An `UPSTREAM(owner/repo#N)` comment excuses the line it trails. On a line of its own it excuses the next line of code
 or, in a stylesheet, the next declaration or rule with its block; above a block that holds further rules (`@layer`,
-nesting) it excuses only that block's selector. It excuses nothing when `owner` is in `ownedOwners`: fix an owned
-package at its source.
+nesting) it excuses only that block's selector. In JS/TS it also covers the whole of a multi-line string or template
+that opens on the excused line, and a `/* UPSTREAM(owner/repo#N) */` inside a template works as in a stylesheet. It
+excuses nothing when `owner` is in `ownedOwners`: fix an owned package at its source.
 
 ```js
 // package-kit.config.mjs, all optional; the defaults are shown

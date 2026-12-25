@@ -38,11 +38,15 @@ function jsComments(text, noComments) {
   return comments;
 }
 
-/** maskJs for stylesheets: the same two same-length strings, and the comments' spans. */
+/**
+ * maskJs for stylesheets: the same two same-length strings, and the comments' spans. The braces of an
+ * interpolation (`#{$gap}`, `@{name}`, a template's `${gap}`) are blanked in `codeOnly`: they open no block.
+ */
 function maskCss(text, lineComments) {
   const noComments = [...text.split("")];
   const codeOnly = [...noComments];
   const comments = [];
+  const interpolations = []; // per open brace, whether it interpolates
   const blank = (target, start, end) => {
     for (let i = start; i < end; i++) if (target[i] !== "\n") target[i] = " ";
   };
@@ -61,7 +65,10 @@ function maskCss(text, lineComments) {
       while (end < text.length && text[end] !== text[i] && text[end] !== "\n") end += text[end] === "\\" ? 2 : 1;
       blank(codeOnly, i + 1, Math.min(end, text.length));
       i = end;
-    }
+    } else if (text[i] === "{") {
+      interpolations.push(/[#@$]/.test(text[i - 1] ?? ""));
+      if (interpolations.at(-1)) codeOnly[i] = " ";
+    } else if (text[i] === "}" && interpolations.pop()) codeOnly[i] = " ";
   }
   return { noComments: noComments.join(""), codeOnly: codeOnly.join(""), comments };
 }
@@ -109,19 +116,35 @@ function cssMarkerSpan(codeOnly, { start, end }) {
   return [start, codeOnly.slice(at + 1, close).includes("{") ? at : close];
 }
 
-/** What a JS marker excuses: its line when it trails code, otherwise the next line holding code. */
-function jsMarkerSpan(noComments, { start, end }) {
+/**
+ * What a JS marker excuses: its line when it trails code, otherwise the next line holding code; and all of a
+ * string or template literal that opens on that line.
+ */
+function jsMarkerSpan(noComments, literals, { start, end }) {
+  const withLiterals = (from, to) => [from, literals.reduce((last, literal) => (literal.start >= from && literal.start < to ? Math.max(last, literal.end) : last), to)];
   const from = lineStart(noComments, start);
   // `{/* ... */}` is a JSX comment: its braces are not code.
   const isCode = (a, b) => /[^\s{}]/.test(noComments.slice(a, b));
-  if (isCode(from, start)) return [from, lineEnd(noComments, end)];
+  if (isCode(from, start)) return withLiterals(from, lineEnd(noComments, end));
   let to = lineEnd(noComments, end);
   let lineFrom = from;
   while (to < noComments.length && !isCode(lineFrom, to)) {
     lineFrom = to + 1;
     to = lineEnd(noComments, lineFrom);
   }
-  return [from, to];
+  return withLiterals(from, to);
+}
+
+/** The CSS comments inside template literals, each with what it excuses there, as in a stylesheet. */
+function templateMarkers(strings, literals) {
+  return literals.filter(({ start }) => strings[start] === "`").flatMap(({ start, end }) => {
+    const { codeOnly, comments } = maskCss(strings.slice(start + 1, end - 1), false);
+    return comments.map(comment => ({
+      start: comment.start + start + 1,
+      end: comment.end + start + 1,
+      span: cssMarkerSpan(codeOnly, comment).map(offset => offset + start + 1),
+    }));
+  });
 }
 
 /** Every reach-in of one application source file, in order. */
@@ -132,12 +155,17 @@ export function packageOverrideFindings(file, text, settings = {}, masked = null
   const owned = new Set(ownedOwners.map(owner => owner.toLowerCase()));
 
   const css = isStylesheet(file);
-  const { noComments, codeOnly, strings, comments: cssComments } = css ? maskCss(text, !file.endsWith(".css")) : masked ?? maskJs(text);
+  const mask = css ? maskCss(text, !file.endsWith(".css")) : masked ?? maskJs(text);
+  const { noComments, codeOnly, strings, literals } = mask;
   // In JS, CSS lives in strings: a regex, JSX text and code (`ready && !important`) hold none.
   const source = css ? noComments : strings;
-  const excused = (cssComments ?? jsComments(text, noComments))
-    .filter(({ start, end }) => [...text.slice(start, end).matchAll(UPSTREAM)].some(([, owner]) => !owned.has(owner.toLowerCase())))
-    .map(comment => (css ? cssMarkerSpan(codeOnly, comment) : jsMarkerSpan(noComments, comment)));
+  const isMarker = ({ start, end }) => [...text.slice(start, end).matchAll(UPSTREAM)].some(([, owner]) => !owned.has(owner.toLowerCase()));
+  const excused = css
+    ? mask.comments.filter(isMarker).map(comment => cssMarkerSpan(codeOnly, comment))
+    : [
+      ...jsComments(text, noComments).filter(isMarker).map(comment => jsMarkerSpan(noComments, literals, comment)),
+      ...(text.includes("UPSTREAM(") ? templateMarkers(strings, literals).filter(isMarker).map(({ span }) => span) : []),
+    ];
 
   const found = [];
   const add = (index, what) => {
