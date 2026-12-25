@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 
-import { eslintDisableFindings, packageOverrideFindings, runTestHygiene } from "../src/test-hygiene.mjs";
+import { eslintDisableFindings, maskJs, packageOverrideFindings, runTestHygiene } from "../src/test-hygiene.mjs";
 import { isolatedGitEnv, kitRoot } from "./fixtures.mjs";
 
 const lines = list => list.map(({ line }) => line);
@@ -220,4 +220,45 @@ test("the command runs the consumer rules from package-kit.config.mjs", t => {
   assert.equal(result.status, 1);
   assert.match(result.stderr, /src\/a\.css:2: /);
   assert.doesNotMatch(result.stderr, /src\/a\.css:1: /);
+});
+
+test("JSX attributes and text neither hide comments and overrides nor invent them", () => {
+  const disables = text => lines(eslintDisableFindings(text));
+  const overrides = text => lines(packageOverrideFindings("src/a.tsx", text));
+
+  assert.deepEqual(disables('<div className="\n  p-4\n" /> // eslint-disable-next-line no-console\n'), [3]);
+  assert.deepEqual(disables('<Code text="\n  // eslint-disable-next-line no-console\n" />;\n'), []);
+  assert.deepEqual(disables("const a = <p>{a} / {b} {/* eslint-disable-next-line no-console */}</p>;\n"), [1]);
+  assert.deepEqual(disables("const a = <div><p>Don't click</p> {/* eslint-disable-next-line no-console */}</div>;\n"), [1]);
+  assert.deepEqual(disables("<p>Don't click</p> {/* eslint-disable-next-line no-console */}\n"), [1]);
+  assert.deepEqual(disables("const a = <p>see // eslint-disable-line</p>;\n"), [], "JSX text has no comments");
+
+  assert.deepEqual(overrides('<div className="\n  bg-[url(https://a.com/x.png)] [&_[data-slot=dialog]]:p-0\n" />;\n'), [2]);
+  assert.deepEqual(overrides('<Comp css="\n  color: red !important;\n" />;\n'), [2]);
+  assert.deepEqual(overrides("const a = <p>Don't use [data-slot=card] or --sk-track</p>;\n"), [], "JSX text is prose");
+});
+
+test("the lexer tells JSX from generics, casts and comparisons", () => {
+  const disables = text => lines(eslintDisableFindings(text));
+  const tail = "\nconst s = '// eslint-disable-line'; // eslint-disable-line\n";
+  for (const code of [
+    "const id = <T,>(x: T) => x;",
+    "const id = <T extends object>(x: T) => x;",
+    "const id = <T>(x: T) => x;",
+    "const el = <HTMLElement>node;",
+    "interface Call { <T>(x: T): void }",
+    "const less = a <b && c> d;",
+    "const el = <List<Item> items={[1]} render={x => <li key={x}>it's {x}</li>} />;",
+    "const el = <><b.c-d on:x='a\\' /* c */ {...rest}>isn't</b.c-d> a / b</>;",
+    "const el = ok ? <i>'</i> : `${<b>`</b>}'`;",
+  ]) assert.deepEqual(disables(code + tail), [2], code);
+
+  const { noComments, codeOnly, strings } = maskJs('const a = <p title="t">it\'s {"x"} {/* c */}</p> / /re/;\n');
+  assert.equal(noComments, 'const a = <p title="t">it\'s {"x"} {       }</p> / /re/;\n');
+  assert.equal(codeOnly, 'const a = <p title=" ">     {" "} {       }</p> / /  /;\n');
+  assert.equal(strings, '                   "t"       "x"                       \n');
+});
+
+test("a regex literal is not a string", () => {
+  assert.deepEqual(packageOverrideFindings("scripts/lint.mjs", "const re = /!important/;\nconst s = /\\[data-slot=foo\\]/;\nconst p = /--sk-x/;\n"), []);
 });

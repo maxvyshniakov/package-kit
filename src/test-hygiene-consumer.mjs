@@ -130,7 +130,9 @@ export function packageOverrideFindings(file, text, settings = {}, masked = null
   const owned = new Set(ownedOwners.map(owner => owner.toLowerCase()));
 
   const css = isStylesheet(file);
-  const { noComments, codeOnly, comments: cssComments } = css ? maskCss(text, !file.endsWith(".css")) : masked ?? maskJs(text);
+  const { noComments, codeOnly, strings, comments: cssComments } = css ? maskCss(text, !file.endsWith(".css")) : masked ?? maskJs(text);
+  // In JS, CSS lives in strings: a regex, JSX text and code (`ready && !important`) hold none.
+  const source = css ? noComments : strings;
   const excused = (cssComments ?? jsComments(text, noComments))
     .filter(({ start, end }) => [...text.slice(start, end).matchAll(UPSTREAM)].some(([, owner]) => !owned.has(owner.toLowerCase())))
     .map(comment => (css ? cssMarkerSpan(codeOnly, comment) : jsMarkerSpan(noComments, comment)));
@@ -140,17 +142,14 @@ export function packageOverrideFindings(file, text, settings = {}, masked = null
     if (excused.some(([start, end]) => index >= start && index < end)) return;
     found.push({ index, line: lineAt(text, index), text: `${what}: ${collapseSnippet(text, lineStart(text, index), lineEnd(text, index))}` });
   };
-  for (const match of noComments.matchAll(SLOT)) {
+  for (const match of source.matchAll(SLOT)) {
     if (!match[1] || !isPublic(match[1])) add(match.index, "data-slot selector");
   }
-  for (const match of noComments.matchAll(PROPERTY)) {
+  for (const match of source.matchAll(PROPERTY)) {
     if (isPrivate(match[0]) && !isPublic(match[0])) add(match.index, `private property ${match[0]}`);
   }
-  for (const match of noComments.matchAll(IMPORTANT)) {
-    const inString = codeOnly[match.index] !== "!";
-    // A stylesheet's string holds text. In JS CSS lives in strings, and a multi-line JSX string, which the mask
-    // reads as code, keeps it glued to its value (`red!important`); `!important` elsewhere is a negation.
-    if (css ? inString : !inString && !/[\w)%]/.test(noComments[match.index - 1] ?? "")) continue;
+  for (const match of source.matchAll(IMPORTANT)) {
+    if (css && codeOnly[match.index] !== "!") continue; // A stylesheet's string holds text.
     add(match.index, "!important");
   }
   return found.sort((a, b) => a.index - b.index).map(({ line, text: message }) => ({ line, text: message }));
