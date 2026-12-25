@@ -735,8 +735,9 @@ export function parseHygieneArgs(args = []) {
       if (!value) throw new Error("test-hygiene: --base= requires a commit ref");
       base = value;
     } else if (arg === "--reason" || arg.startsWith("--reason=")) {
-      reason = (arg === "--reason" ? args[++i] : arg.slice("--reason=".length))?.trim();
-      if (!reason || reason.startsWith("--")) throw new Error("test-hygiene: --reason requires a text");
+      const separate = arg === "--reason";
+      reason = (separate ? args[++i] : arg.slice("--reason=".length))?.trim();
+      if (!reason || (separate && reason.startsWith("--"))) throw new Error("test-hygiene: --reason requires a text");
     } else {
       throw new Error(`test-hygiene: unknown option ${arg}`);
     }

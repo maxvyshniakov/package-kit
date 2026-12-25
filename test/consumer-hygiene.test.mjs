@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 
-import { eslintDisableFindings, hygieneConfig, maskJs, packageOverrideFindings, runTestHygiene, scan } from "../src/test-hygiene.mjs";
+import { eslintDisableFindings, hygieneConfig, maskJs, packageOverrideFindings, parseHygieneArgs, runTestHygiene, scan } from "../src/test-hygiene.mjs";
 import { isolatedGitEnv, kitRoot } from "./fixtures.mjs";
 
 const lines = list => list.map(({ line }) => line);
@@ -302,4 +302,10 @@ test("Sass and Less interpolation is not a nested block", () => {
   assert.deepEqual(at("src/a.scss", `${mark}\n.toast-#{$name} {\n  margin: 0 !important;\n}\n.b { top: 0 !important; }\n`), [5]);
   assert.deepEqual(at("src/a.less", `${mark}\n.toast-@{name} {\n  margin: 0 !important;\n}\n`), []);
   assert.deepEqual(at("src/a.scss", `${mark}\n.toast {\n  .b { margin: #{$gap} !important; }\n}\n`), [3], "a nested rule still is");
+});
+
+test("--reason= takes a text that starts with --", () => {
+  assert.equal(parseHygieneArgs(["--init", "--reason=--sk-* legacy"]).reason, "--sk-* legacy");
+  assert.throws(() => parseHygieneArgs(["--init", "--reason", "--update"]), /--reason requires a text/);
+  assert.throws(() => parseHygieneArgs(["--init", "--reason= "]), /--reason requires a text/);
 });
