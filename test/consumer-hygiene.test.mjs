@@ -1,0 +1,223 @@
+import assert from "node:assert/strict";
+import { execFileSync, spawnSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import test from "node:test";
+
+import { eslintDisableFindings, packageOverrideFindings, runTestHygiene } from "../src/test-hygiene.mjs";
+import { isolatedGitEnv, kitRoot } from "./fixtures.mjs";
+
+const lines = list => list.map(({ line }) => line);
+const BASELINE = "consumer-hygiene-baseline.json";
+const CONSUMER = { testHygiene: { consumer: true } };
+
+function repository(t, files) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "consumer-hygiene-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const env = isolatedGitEnv();
+  const git = (...args) => execFileSync("git", args, { cwd: root, env, stdio: "pipe" });
+  const write = entries => {
+    for (const [file, text] of Object.entries(entries)) {
+      fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
+      fs.writeFileSync(path.join(root, file), text);
+    }
+  };
+  git("init", "-q", "-b", "main");
+  write(files);
+  return {
+    root,
+    write,
+    commit: () => { git("add", "-A"); git("commit", "-q", "-m", "change"); },
+    baseline: () => JSON.parse(fs.readFileSync(path.join(root, BASELINE), "utf8")),
+  };
+}
+
+function run(root, args = [], config = CONSUMER) {
+  const out = [], err = [];
+  const code = runTestHygiene({ root, config, args, env: {}, print: line => out.push(line), printError: line => err.push(line) });
+  return { code, out: out.join("\n"), err: err.join("\n") };
+}
+
+test("eslint-disable comments need a -- reason", () => {
+  const text = [
+    "// eslint-disable-next-line no-console",
+    "// eslint-disable-next-line no-console -- The CLI prints its result.",
+    "/* eslint-disable */",
+    "/* eslint-disable no-alert -- Legacy page, see #12. */",
+    "run(); // eslint-disable-line",
+    "{/* eslint-disable-next-line react/no-danger */}",
+    "// eslint-disable-next-line no-console --",
+    "// eslint-disable-next-line no-console -- ---",
+    "// eslint-disable-next-line some--rule",
+    "/* eslint-disable no-alert --", // a reason may continue on the next line
+    "   Legacy page. */",
+    "/* eslint-enable no-alert */",
+    "const sample = '// eslint-disable-next-line no-console';", // a string
+    "// Never write eslint-disable without a reason.", // prose, not a directive
+  ].join("\n");
+  assert.deepEqual(lines(eslintDisableFindings(text)), [1, 3, 5, 6, 7, 8, 9]);
+});
+
+test("package overrides in stylesheets: data-slot selectors, private properties and !important", () => {
+  const css = [
+    '[data-slot="dialog"] { color: red; }',
+    ".a { --sk-track: 1px; }",
+    ".b { width: var(--sk-track); }",
+    ".c { color: red !important; }",
+    ".d { color: red ! IMPORTANT; }",
+    "[data-slot^=dialog-] .e { color: red; }",
+    '/* [data-slot="dialog"] { color: red !important; } */',
+    '.f::after { content: "!important"; }',
+    ".g { --app-gap: 1px; background: url(https://example.com/a.png); }",
+    "a:not([data-slot]) { color: red; }", // names no package part
+  ].join("\n");
+  assert.deepEqual(lines(packageOverrideFindings("src/app.css", css)), [1, 2, 3, 4, 5, 6]);
+  assert.deepEqual(lines(packageOverrideFindings("src/app.scss", "// color: red !important;\n.a { color: red !important; }\n")), [2]);
+});
+
+test("package overrides in TSX: selectors, Tailwind variants and inline CSS, not rendered slots or logic", () => {
+  const tsx = [
+    '<Dialog className="[&_[data-slot=dialog-title]]:p-0" />;',
+    '<Card className="has-data-[slot=card-action]:grid" />;',
+    '<div style={{ "--sk-track": "1px" }} />;',
+    'root.querySelector("[data-slot=\\"sheet\\"]");',
+    "const css = `.a { color: red !important; }`;",
+    '<div className="',
+    "  [&_[data-slot=card]]:p-0 [color:red!important]",
+    '" />;',
+    '<div data-slot="app-header" />;',
+    "if (ready && !important) skip();",
+    "// [data-slot=dialog] was styled here",
+  ].join("\n");
+  assert.deepEqual(lines(packageOverrideFindings("src/app.tsx", tsx)), [1, 2, 3, 4, 5, 7, 7]);
+});
+
+test("UPSTREAM(owner/repo#N) excuses the marked override only, and only for a third-party package", () => {
+  const css = [
+    "/* UPSTREAM(emilkowalski/sonner#42): the toast",
+    "   ignores its offset. */",
+    '[data-slot="toast"],',
+    '[data-slot="toaster"] {',
+    "  margin: 0 !important;",
+    "}",
+    ".next { margin: 0 !important; }", // 7
+    ".x {",
+    "  top: 0 !important; /* UPSTREAM(emilkowalski/sonner#42) */",
+    "  left: 0 !important;", // 10
+    "}",
+    "/* UPSTREAM(emilkowalski/sonner#42) */",
+    "@layer app {", // a marker above a container does not excuse everything in it
+    "  .y { top: 0 !important; }", // 14
+    "}",
+    "/* UPSTREAM(maxvyshniakov/sid-kit#7) */", // an owned package is fixed at its source
+    '[data-slot="card"] { color: red; }', // 17
+    "/* UPSTREAM(sonner) */",
+    ".z { top: 0 !important; }", // 19
+  ].join("\n");
+  assert.deepEqual(lines(packageOverrideFindings("src/app.css", css)), [7, 10, 14, 17, 19]);
+
+  const tsx = [
+    "{/* UPSTREAM(emilkowalski/sonner#42): no offset prop */}",
+    '<Toaster className="[&_[data-slot=toast]]:m-0" />',
+    '<Toaster className="[&_[data-slot=toast]]:m-0" />', // 3
+    "// UPSTREAM(maxvyshniakov/sid-kit#7)",
+    'const a = "[data-slot=card]";', // 5
+    'const b = "[data-slot=toast]"; // UPSTREAM(emilkowalski/sonner#42)',
+    'const c = "[data-slot=toast]";', // 7: the marker above trails other code
+  ].join("\n");
+  assert.deepEqual(lines(packageOverrideFindings("src/app.tsx", tsx)), [3, 5, 7]);
+});
+
+test("publicHooks, privateProperties and ownedOwners adjust what counts", () => {
+  const css = '[data-slot="app-header"] { --sk-fg: red; --dg-row: 1px; }\n/* UPSTREAM(acme/ui#1) */\n[data-slot="tab"] { color: red; }\n';
+  assert.deepEqual(lines(packageOverrideFindings("a.css", css)), [1, 1]);
+  assert.deepEqual(lines(packageOverrideFindings("a.css", css, {
+    publicHooks: ["app-*", "--sk-fg"], privateProperties: ["--sk-*", "--dg-*"], ownedOwners: ["Acme"],
+  })), [1, 3]);
+});
+
+test("a sample consumer turns red on a new override and unreasoned disable, green once marked, reasoned or removed", t => {
+  const repo = repository(t, {
+    "src/legacy.css": ".a { top: 0 !important; }\n",
+    "src/legacy.ts": "// eslint-disable-next-line no-console\nconsole.log(1);\n",
+    "src/__tests__/a.test.tsx": 'root.querySelector("[data-slot=card]");\n', // tests may query slots
+  });
+  const unexplained = run(repo.root, ["--init"]);
+  assert.equal(unexplained.code, 1);
+  assert.match(unexplained.err, /--reason/);
+  assert.ok(!fs.existsSync(path.join(repo.root, "test-hygiene-baseline.json")), "a refused --init writes nothing");
+
+  const init = run(repo.root, ["--init", "--reason", "Predates the rule; tracked in #44."]);
+  assert.equal(init.code, 0, init.err);
+  assert.deepEqual(repo.baseline(), {
+    version: 1,
+    reasons: { "eslint-disable-reason": "Predates the rule; tracked in #44.", "package-override": "Predates the rule; tracked in #44." },
+    rules: { "eslint-disable-reason": { "src/legacy.ts": 1 }, "package-override": { "src/legacy.css": 1 } },
+  });
+  repo.commit();
+  assert.equal(run(repo.root).code, 0);
+
+  repo.write({
+    "src/new.css": '[data-slot="toast"] { color: red; }\n',
+    "src/new.ts": "// eslint-disable-next-line no-alert\nalert(1);\n",
+  });
+  const red = run(repo.root);
+  assert.equal(red.code, 1);
+  assert.match(red.err, /package-override in src\/new\.css: 1 findings, baseline allows 0/);
+  assert.match(red.err, /src\/new\.css:1: /);
+  assert.match(red.err, /eslint-disable-reason in src\/new\.ts: 1 findings, baseline allows 0/);
+
+  repo.write({
+    "src/new.css": '/* UPSTREAM(emilkowalski/sonner#42) */\n[data-slot="toast"] { color: red; }\n',
+    "src/new.ts": "// eslint-disable-next-line no-alert -- The host has no dialog.\nalert(1);\n",
+  });
+  const green = run(repo.root);
+  assert.equal(green.code, 0, green.err);
+
+  // Fixing legacy code lowers the baseline; the reason leaves with a rule's last entry.
+  repo.write({ "src/legacy.css": ".a { top: 0; }\n" });
+  assert.equal(run(repo.root).code, 1);
+  assert.equal(run(repo.root, ["--update"]).code, 0);
+  assert.deepEqual(repo.baseline().rules["package-override"], {});
+  assert.deepEqual(repo.baseline().reasons, { "eslint-disable-reason": "Predates the rule; tracked in #44." });
+  assert.equal(run(repo.root).code, 0);
+});
+
+test("baselined consumer findings without a reason fail", t => {
+  const repo = repository(t, {
+    "src/legacy.css": ".a { top: 0 !important; }\n",
+    [BASELINE]: JSON.stringify({ version: 1, reasons: { "package-override": " " }, rules: { "package-override": { "src/legacy.css": 1 } } }),
+  });
+  const result = run(repo.root);
+  assert.equal(result.code, 1);
+  assert.match(result.err, /consumer-hygiene-baseline\.json gives no reason for package-override/);
+});
+
+test("consumer rules are opt-in, add to explicit rules, and adopt beside an existing baseline", t => {
+  const repo = repository(t, { "src/a.css": ".a { top: 0 !important; }\n" });
+  assert.equal(run(repo.root, ["--init"], {}).code, 0);
+  assert.equal(run(repo.root, [], {}).code, 0, "off by default");
+  assert.ok(!fs.existsSync(path.join(repo.root, BASELINE)));
+  repo.commit();
+
+  const config = { testHygiene: { consumer: true, rules: ["fixed-sleep"] } };
+  assert.equal(run(repo.root, ["--init", "--reason=Predates the rule."], config).code, 0);
+  assert.deepEqual(repo.baseline().rules["package-override"], { "src/a.css": 1 });
+  assert.equal(run(repo.root, [], config).code, 0);
+
+  const clash = run(repo.root, [], { testHygiene: { consumer: true, consumerBaseline: "./test-hygiene-baseline.json" } });
+  assert.equal(clash.code, 1);
+  assert.match(clash.err, /consumerBaseline/);
+});
+
+test("the command runs the consumer rules from package-kit.config.mjs", t => {
+  const repo = repository(t, {
+    "package-kit.config.mjs": 'export default { testHygiene: { consumer: true, publicHooks: ["app-*"] } };\n',
+    "src/a.css": '[data-slot="app-header"] { top: 0; }\n[data-slot="card"] { top: 0; }\n',
+  });
+  const result = spawnSync(process.execPath, [path.join(kitRoot, "src/cli.mjs"), "test-hygiene"], { cwd: repo.root, env: isolatedGitEnv(), encoding: "utf8" });
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /src\/a\.css:2: /);
+  assert.doesNotMatch(result.stderr, /src\/a\.css:1: /);
+});

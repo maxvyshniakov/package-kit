@@ -125,7 +125,7 @@ The keys are `CONFIG_KEYS` and `NOTIFY_KEYS` in `src/config.mjs`; a test keeps t
 | `notify` | Requests `publish.notify`'s workflows again. |
 | `packed-consumer [--keep]` | Packs (or, from `publish`, takes the archive it is about to upload), installs into a temporary consumer, imports every entrypoint in plain Node, type-checks under `nodenext` without `skipLibCheck`, then runs the probes. Optional peers are not installed. |
 | `shoot <story id filter...> [<url>\|--url=] [--theme=] [--width=] [--browser=] [--out=] [--viewport]` | [Story screenshots](#story-screenshots) from a running Storybook, under a lease of `shoot.slots`. |
-| `test-hygiene [--init\|--update] [--base REF] [--warn-lowered]` | [Shrink-only test rules](#test-hygiene): fixed sleeps, timing assertions outside the perf suite, and opt-in UI, CSS/DOM, browser-sleep, console-spy and browser-mock rules. Runs without `package-kit.config.mjs` too. |
+| `test-hygiene [--init [--reason TEXT]\|--update] [--base REF] [--warn-lowered]` | [Shrink-only test rules](#test-hygiene): fixed sleeps, timing assertions outside the perf suite, and opt-in UI, CSS/DOM, browser-sleep, console-spy and browser-mock rules; opt-in [consumer rules](#consumer-rules) over application sources. Runs without `package-kit.config.mjs` too. |
 | `tls`, `adopt`, `rust` | Removed in 0.10.0: each exits 1 and says what to use instead. |
 | `friction`, `file-budget`, `serve` | Removed in 2.0.0: each exits 1 and says what to use instead (`mastack friction`, a project script/linter, or a general HTTP server). |
 | `verify`, `pre-push`, `heavy`, `checks`, `verified-tree` | Removed in 2.0.0: each exits 1 and points to `lanefather verify`, `lanefather hooks sync`, `slotfather run`, `actions/browser-checks`, or `verified-tree.yml`. |
@@ -170,6 +170,7 @@ testHygiene: {
   // browserChecks: ["scripts/check-*.mjs", "scripts/*.browser.mjs", "scripts/lib/*.mjs"],
   // browserExclude: ["**/node_modules/**", "**/dist/**"],
   // mockAdapters: ["packages/my-lib/src/test/**"],
+  // consumer: true,                         // adds the consumer rules (below)
   ui: true,                                  // adds ui-assertion (unit tests: keep end-to-end tests out of `tests`)
   // rules: ["fixed-sleep", "timing-assert", "ui-assertion", "classname-split", "css-file-read", "unasserted-computed-style-spy", "browser-fixed-sleep", "unfiltered-console-spy", "inline-browser-mock"],
 },
@@ -179,6 +180,37 @@ A budget goes through a `perfBudget(holds, message)` / `perf_budget` helper the 
 it fails a missed budget only in the perf suite, which runs alone on a quiet machine, and elsewhere reports it and
 lets the test go on. `test-hygiene` recognises the helper by its name. (Package-Kit shipped one as
 `@maxvyshniakov/package-kit/perf-budget` until 0.10.0.)
+
+### Consumer rules
+
+`testHygiene: { consumer: true }` adds two rules over an application's own sources, to `rules` when that is set too:
+
+| Rule | Finds | Allowed |
+|---|---|---|
+| `eslint-disable-reason` | an `eslint-disable`, `eslint-disable-line` or `eslint-disable-next-line` comment without a reason, tests included | `// eslint-disable-next-line <rule> -- <reason>` |
+| `package-override` | outside `tests`: a `[data-slot=...]` selector (also Tailwind's `data-[slot=...]:`), a private package custom property (`privateProperties`), and `!important`, in stylesheets and in JS/TS strings | a name in `publicHooks`; an `UPSTREAM(owner/repo#N)` comment for a third-party package |
+
+An `UPSTREAM(owner/repo#N)` comment excuses the line it trails. On a line of its own it excuses the next line of code
+or, in a stylesheet, the next declaration or rule with its block; above a block that holds further rules (`@layer`,
+nesting) it excuses only that block's selector. It excuses nothing when `owner` is in `ownedOwners`: fix an owned
+package at its source.
+
+```js
+// package-kit.config.mjs, all optional; the defaults are shown
+testHygiene: {
+  consumer: true,                                      // default false
+  consumerBaseline: "consumer-hygiene-baseline.json",  // a file of its own
+  consumerFiles: ["**/*.{css,scss,less,js,mjs,cjs,ts,tsx,jsx,mts,cts}"],
+  consumerExclude: ["**/node_modules/**", "**/dist/**", "**/fixtures/**"], // add generated and vendored code
+  publicHooks: [],                                     // slots and properties you own or a package documents: ["storefront-*"]
+  privateProperties: ["--sk-*"],
+  ownedOwners: ["maxvyshniakov"],
+},
+```
+
+Existing findings go into the baseline with a reason: `package-kit test-hygiene --init --reason "<why they stay>"`
+writes it under `reasons`, per rule, where it can be edited. A rule with entries and no reason fails. The counts
+only shrink, as above. Set `publicHooks` and `consumerExclude` before `--init`, so the baseline holds real findings only.
 
 ### Adopting it
 

@@ -15,6 +15,10 @@
 //                  toHaveClass(...), an asserted .className, classList, getAttribute("class"),
 //                  or .matches(".<class>"), or a string holding a CSS declaration
 //                  (`"color: var(--x);"`) inside an assertion.
+//   eslint-disable-reason, package-override
+//                  (opt-in, testHygiene.consumer) rules over an application's own sources, in
+//                  test-hygiene-consumer.mjs. Their baseline is a file of its own that also
+//                  gives, per rule, the reason its entries are allowed.
 //
 // Today's findings go into a baseline file, per rule and file. A file may not
 // gain findings, a new file may not have any, and a count that dropped must be
@@ -36,6 +40,14 @@ import {
   parseCallArgs,
 } from "./test-hygiene-lex.mjs";
 import {
+  CONSUMER_DEFAULTS,
+  CONSUMER_HINTS,
+  CONSUMER_RULES,
+  eslintDisableFindings,
+  isStylesheet,
+  packageOverrideFindings,
+} from "./test-hygiene-consumer.mjs";
+import {
   EXTRA_RULES,
   RULE_HINTS,
   browserFixedSleepFindings,
@@ -48,6 +60,7 @@ import {
 } from "./test-hygiene-rules.mjs";
 
 export {
+  CONSUMER_RULES,
   EXTRA_RULES,
   RULE_HINTS,
   browserFixedSleepFindings,
@@ -56,18 +69,20 @@ export {
   computedStyleSpyFindings,
   cssFileReadFindings,
   enclosingScope,
+  eslintDisableFindings,
   findDeclarationScope,
   findMatchingClose,
   inlineBrowserMockFindings,
   lineAt,
   maskJs,
+  packageOverrideFindings,
   parseCallArgs,
   scanExtraSource,
   unfilteredConsoleSpyFindings,
 };
 
 export const CORE_RULES = ["fixed-sleep", "timing-assert", "ui-assertion"];
-export const RULES = [...CORE_RULES, ...EXTRA_RULES];
+export const RULES = [...CORE_RULES, ...EXTRA_RULES, ...CONSUMER_RULES];
 export const DEFAULTS = {
   baseline: "test-hygiene-baseline.json",
   extraBaseline: null,
@@ -83,6 +98,7 @@ export const DEFAULTS = {
   browserExclude: ["**/node_modules/**", "**/dist/**"],
   mockAdapters: [],
   rules: ["fixed-sleep", "timing-assert"],
+  ...CONSUMER_DEFAULTS,
 };
 
 const LANGUAGE = { ".js": "js", ".mjs": "js", ".cjs": "js", ".ts": "js", ".tsx": "js", ".jsx": "js", ".mts": "js", ".cts": "js", ".py": "python", ".swift": "swift", ".rs": "rust" };
@@ -547,7 +563,8 @@ export function uiFindings(file, text) {
 
 export function hygieneConfig(config = {}) {
   const own = config.testHygiene ?? {};
-  const rules = own.rules ?? (own.ui ? [...DEFAULTS.rules, "ui-assertion"] : DEFAULTS.rules);
+  const base = own.rules ?? (own.ui ? [...DEFAULTS.rules, "ui-assertion"] : DEFAULTS.rules);
+  const rules = own.consumer ? [...new Set([...base, ...CONSUMER_RULES])] : base;
   return {
     ...DEFAULTS,
     ...own,
@@ -559,6 +576,12 @@ export function hygieneConfig(config = {}) {
     browserChecks: own.browserChecks ?? DEFAULTS.browserChecks,
     browserExclude: own.browserExclude ?? DEFAULTS.browserExclude,
     mockAdapters: own.mockAdapters ?? DEFAULTS.mockAdapters,
+    consumerBaseline: own.consumerBaseline ?? DEFAULTS.consumerBaseline,
+    consumerFiles: own.consumerFiles ?? DEFAULTS.consumerFiles,
+    consumerExclude: own.consumerExclude ?? DEFAULTS.consumerExclude,
+    publicHooks: own.publicHooks ?? DEFAULTS.publicHooks,
+    privateProperties: own.privateProperties ?? DEFAULTS.privateProperties,
+    ownedOwners: own.ownedOwners ?? DEFAULTS.ownedOwners,
     rules,
   };
 }
@@ -585,7 +608,11 @@ export function scan(root, settings, files = listFiles(root)) {
   const browserExcluded = matcher(settings.browserExclude ?? DEFAULTS.browserExclude);
   const isMockAdapter = matcher(settings.mockAdapters ?? DEFAULTS.mockAdapters);
 
+  const isConsumerFile = matcher(settings.consumerFiles ?? DEFAULTS.consumerFiles);
+  const consumerExcluded = matcher(settings.consumerExclude ?? DEFAULTS.consumerExclude);
+
   const ruleSet = new Set(settings.rules);
+  const wantsConsumer = CONSUMER_RULES.some(rule => ruleSet.has(rule));
   const wantsBrowserSleep = ruleSet.has("browser-fixed-sleep");
   const wantsJsExtraTest = [...JS_EXTRA_TEST_RULES].some(rule => ruleSet.has(rule));
 
@@ -595,10 +622,12 @@ export function scan(root, settings, files = listFiles(root)) {
 
   for (const file of files) {
     const lang = languageOf(file);
-    if (!lang) continue;
-    const matchTest = isTest(file) && !excluded(file);
+    const stylesheet = isStylesheet(file);
+    if (!lang && !stylesheet) continue;
+    const matchTest = Boolean(lang) && isTest(file) && !excluded(file);
     const matchBrowser = wantsBrowserSleep && lang === "js" && isBrowserCheck(file) && !browserExcluded(file);
-    if (!matchTest && !matchBrowser) continue;
+    const matchConsumer = wantsConsumer && (stylesheet || lang === "js") && isConsumerFile(file) && !consumerExcluded(file);
+    if (!matchTest && !matchBrowser && !matchConsumer) continue;
 
     const full = path.join(root, file);
     if (!fs.statSync(full, { throwIfNoEntry: false })?.isFile()) continue;
@@ -630,6 +659,14 @@ export function scan(root, settings, files = listFiles(root)) {
 
     if (matchBrowser) {
       add("browser-fixed-sleep", browserFixedSleepFindings(text, getMasked()));
+    }
+
+    if (matchConsumer) {
+      if (ruleSet.has("eslint-disable-reason") && lang) add("eslint-disable-reason", eslintDisableFindings(text, getMasked()));
+      // Tests may query a slot: that is what ui-assertion asks for instead of class names.
+      if (ruleSet.has("package-override") && !isTest(file)) {
+        add("package-override", packageOverrideFindings(file, text, settings, lang ? getMasked() : null));
+      }
     }
   }
   return { findings, unrunBudgets, scanned, files: new Set(files) };
@@ -680,6 +717,7 @@ export function parseHygieneArgs(args = []) {
   let update = false;
   let warnLowered = false;
   let base = null;
+  let reason = null;
 
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];
@@ -695,12 +733,16 @@ export function parseHygieneArgs(args = []) {
       const value = arg.slice("--base=".length);
       if (!value) throw new Error("test-hygiene: --base= requires a commit ref");
       base = value;
+    } else if (arg === "--reason" || arg.startsWith("--reason=")) {
+      reason = (arg === "--reason" ? args[++i] : arg.slice("--reason=".length))?.trim();
+      if (!reason || reason.startsWith("--")) throw new Error("test-hygiene: --reason requires a text");
     } else {
       throw new Error(`test-hygiene: unknown option ${arg}`);
     }
   }
   if (init && update) throw new Error("test-hygiene: --init and --update cannot be combined");
-  return { init, update, warnLowered, base };
+  if (reason && !init) throw new Error("test-hygiene: --reason goes with --init");
+  return { init, update, warnLowered, base, reason };
 }
 
 /**
@@ -756,7 +798,10 @@ function committedBaseline(root, file, commit) {
   }
 }
 
-const writeBaseline = (file, rules) => fs.writeFileSync(file, `${JSON.stringify({ version: 1, rules }, null, 2)}\n`);
+/** `reasons` (consumer rules only) says, per rule, why its entries are allowed. */
+const writeBaseline = (file, rules, reasons) => fs.writeFileSync(file, `${JSON.stringify({ version: 1, reasons, rules }, null, 2)}\n`);
+const hasEntries = files => Object.keys(files ?? {}).length > 0;
+const hasReason = reason => typeof reason === "string" && reason.trim() !== "";
 
 function sliceObject(obj, keys) {
   const out = {};
@@ -785,8 +830,10 @@ export function runTestHygiene({ root, config = {}, args = [], env = process.env
     failed = true;
   }
 
-  // Partition rules into one or two baseline files when a distinct `extraBaseline` is configured.
+  // Partition rules into baseline files: the consumer rules' own, and a distinct `extraBaseline` when configured.
   const groups = [];
+  const consumer = settings.rules.filter(rule => CONSUMER_RULES.includes(rule));
+  const testRules = settings.rules.filter(rule => !CONSUMER_RULES.includes(rule));
   const hasDistinctExtra = Boolean(settings.extraBaseline)
     && path.resolve(root, settings.extraBaseline) !== path.resolve(root, settings.baseline);
   if (hasDistinctExtra) {
@@ -794,9 +841,17 @@ export function runTestHygiene({ root, config = {}, args = [], env = process.env
     const extra = settings.rules.filter(rule => EXTRA_RULES.includes(rule));
     if (core.length) groups.push({ name: settings.baseline, rules: core });
     if (extra.length) groups.push({ name: settings.extraBaseline, rules: extra });
-  } else {
-    groups.push({ name: settings.baseline, rules: settings.rules });
+  } else if (testRules.length || !consumer.length) {
+    groups.push({ name: settings.baseline, rules: testRules });
   }
+  if (consumer.length) {
+    const target = path.resolve(root, settings.consumerBaseline);
+    if ([settings.baseline, settings.extraBaseline].some(name => name && path.resolve(root, name) === target)) {
+      return printError(`test-hygiene: testHygiene.consumerBaseline must be a file of its own, not ${settings.consumerBaseline}`), 1;
+    }
+    groups.push({ name: settings.consumerBaseline, rules: consumer, reasoned: true });
+  }
+  const scannedFiles = `${scanned} ${consumer.length ? "files" : "test files"}`;
 
   if (parsed.init) {
     const missing = groups.filter(group => !fs.existsSync(path.join(root, group.name)));
@@ -805,11 +860,19 @@ export function runTestHygiene({ root, config = {}, args = [], env = process.env
       printError(`test-hygiene: ${names} ${groups.length === 1 ? "exists" : "exist"}; use --update to lower it`);
       return 1;
     }
+    const unexplained = missing.find(group => group.reasoned && group.rules.some(rule => hasEntries(current[rule])));
+    if (unexplained && !parsed.reason) {
+      printError(`test-hygiene: ${unexplained.name} would allow existing findings; say why with --init --reason "<why they stay>"`);
+      return 1;
+    }
     for (const group of missing) {
       const groupCurrent = sliceObject(current, group.rules);
-      writeBaseline(path.join(root, group.name), groupCurrent);
+      const reasons = group.reasoned
+        ? Object.fromEntries(group.rules.filter(rule => hasEntries(current[rule])).map(rule => [rule, parsed.reason]))
+        : undefined;
+      writeBaseline(path.join(root, group.name), groupCurrent, reasons);
       const total = Object.values(groupCurrent).reduce((sum, map) => sum + Object.values(map).reduce((a, b) => a + b, 0), 0);
-      print(`test-hygiene: wrote ${group.name} with ${total} findings in ${scanned} test files; they may only shrink`);
+      print(`test-hygiene: wrote ${group.name} with ${total} findings in ${scannedFiles}; they may only shrink`);
     }
     return failed ? 1 : 0;
   }
@@ -826,17 +889,28 @@ export function runTestHygiene({ root, config = {}, args = [], env = process.env
   const allStale = [];
   for (const group of groups) {
     const baselineFile = path.join(root, group.name);
-    const baseline = fs.existsSync(baselineFile) ? JSON.parse(fs.readFileSync(baselineFile, "utf8")).rules ?? {} : {};
+    const stored = fs.existsSync(baselineFile) ? JSON.parse(fs.readFileSync(baselineFile, "utf8")) : {};
+    const baseline = stored.rules ?? {};
     const committed = committedBaseline(root, group.name, baseSha);
     const groupCurrent = sliceObject(current, group.rules);
     const { problems, stale, lowered } = compare(groupCurrent, baseline, committed, files);
     const hasRaised = problems.some(problem => problem.raised);
+    if (group.reasoned) {
+      for (const rule of group.rules) {
+        if (!hasEntries((parsed.update ? lowered : baseline)[rule]) || hasReason(stored.reasons?.[rule])) continue;
+        printError(`test-hygiene: ${group.name} gives no reason for ${rule}; add "reasons": { "${rule}": "<why its entries stay>" }`);
+        failed = true;
+      }
+    }
 
     if (parsed.update) {
       if (hasRaised) {
         printError(`test-hygiene: did not update ${group.name} because it raises entries above the base commit`);
       } else {
-        writeBaseline(baselineFile, lowered);
+        const reasons = group.reasoned
+          ? Object.fromEntries(Object.entries(stored.reasons ?? {}).filter(([rule]) => hasEntries(lowered[rule])))
+          : undefined;
+        writeBaseline(baselineFile, lowered, reasons);
         for (const { rule, file, count, limit } of stale) print(`test-hygiene: lowered ${rule} ${file} ${limit} -> ${count}`);
       }
     } else {
@@ -873,8 +947,9 @@ export function runTestHygiene({ root, config = {}, args = [], env = process.env
   if (failedRules.has("fixed-sleep")) printError("Wait for the condition instead (an event, a poll with a deadline), or mark a wait that must be fixed with `sleep-ok: <reason>`.");
   if (failedRules.has("timing-assert")) printError(`Move a budget into the perf helper (perfBudget / perf_budget), give a functional deadline a bound of at least ${FLOOR_SECONDS} s, or a tighter one a \`load-tolerant: <why>\` comment.`);
   for (const rule of failedRules) {
-    if (RULE_HINTS[rule]) printError(RULE_HINTS[rule]);
+    const hint = RULE_HINTS[rule] ?? CONSUMER_HINTS[rule];
+    if (hint) printError(hint);
   }
-  if (!failed) print(`test-hygiene: ok (${settings.rules.join(", ")}; ${scanned} test files)`);
+  if (!failed) print(`test-hygiene: ok (${settings.rules.join(", ")}; ${scannedFiles})`);
   return failed ? 1 : 0;
 }
