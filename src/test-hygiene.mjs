@@ -625,7 +625,8 @@ export function scan(root, settings, files = listFiles(root)) {
     const stylesheet = isStylesheet(file);
     if (!lang && !stylesheet) continue;
     const matchTest = Boolean(lang) && isTest(file) && !excluded(file);
-    const matchBrowser = wantsBrowserSleep && lang === "js" && isBrowserCheck(file) && !browserExcluded(file);
+    const browserCheck = lang === "js" && isBrowserCheck(file) && !browserExcluded(file);
+    const matchBrowser = wantsBrowserSleep && browserCheck;
     const matchConsumer = wantsConsumer && (stylesheet || lang === "js") && isConsumerFile(file) && !consumerExcluded(file);
     if (!matchTest && !matchBrowser && !matchConsumer) continue;
 
@@ -663,8 +664,8 @@ export function scan(root, settings, files = listFiles(root)) {
 
     if (matchConsumer) {
       if (ruleSet.has("eslint-disable-reason") && lang) add("eslint-disable-reason", eslintDisableFindings(text, getMasked()));
-      // Tests may query a slot: that is what ui-assertion asks for instead of class names.
-      if (ruleSet.has("package-override") && !isTest(file)) {
+      // Tests and browser checks may query a slot: that is what ui-assertion asks for instead of class names.
+      if (ruleSet.has("package-override") && !isTest(file) && !browserCheck) {
         add("package-override", packageOverrideFindings(file, text, settings, lang ? getMasked() : null));
       }
     }

@@ -188,7 +188,7 @@ lets the test go on. `test-hygiene` recognises the helper by its name. (Package-
 | Rule | Finds | Allowed |
 |---|---|---|
 | `eslint-disable-reason` | an `eslint-disable`, `eslint-disable-line` or `eslint-disable-next-line` comment without a reason, tests included | `// eslint-disable-next-line <rule> -- <reason>` |
-| `package-override` | outside `tests`: a `[data-slot=...]` selector (also Tailwind's `data-[slot=...]:`), a private package custom property (`privateProperties`), and `!important`, in stylesheets and in JS/TS strings (there `! important` with a space counts only before `;` or `}`: otherwise it is prose) | a name in `publicHooks`; an `UPSTREAM(owner/repo#N)` comment for a third-party package |
+| `package-override` | outside `tests` and `browserChecks` (both may query slots): a `[data-slot=...]` selector (also Tailwind's `data-[slot=...]:`), a private package custom property (`privateProperties`), and `!important`, in stylesheets and in JS/TS strings (there `! important` with a space counts only before `;` or `}`: otherwise it is prose) | a name in `publicHooks`; an `UPSTREAM(owner/repo#N)` comment for a third-party package |
 
 An `UPSTREAM(owner/repo#N)` comment excuses the line it trails. On a line of its own it excuses the next line of code
 or, in a stylesheet, the next declaration or rule with its block; above a block that holds further rules (`@layer`,

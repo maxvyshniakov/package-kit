@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 
-import { eslintDisableFindings, maskJs, packageOverrideFindings, runTestHygiene } from "../src/test-hygiene.mjs";
+import { eslintDisableFindings, hygieneConfig, maskJs, packageOverrideFindings, runTestHygiene, scan } from "../src/test-hygiene.mjs";
 import { isolatedGitEnv, kitRoot } from "./fixtures.mjs";
 
 const lines = list => list.map(({ line }) => line);
@@ -274,4 +274,12 @@ test("prose and non-null assertions are not !important", () => {
   ]) assert.deepEqual(packageOverrideFindings(file, text), [], text);
   assert.deepEqual(lines(packageOverrideFindings("src/a.ts", 'el.style.cssText = "top: 0 !IMPORTANT";')), [1]);
   assert.deepEqual(lines(packageOverrideFindings("src/a.ts", 'const css = ".a { top: 0 ! important; }";')), [1]);
+});
+
+test("browser checks may query slots but still need reasons for eslint-disable", t => {
+  const text = "await page.locator('[data-slot=\"dialog\"]').click();\n// eslint-disable-next-line no-console\n";
+  const { root } = repository(t, { "scripts/check-dialog.mjs": text, "scripts/build.mjs": text });
+  const { findings } = scan(root, hygieneConfig(CONSUMER));
+  assert.deepEqual(Object.keys(findings["package-override"]), ["scripts/build.mjs"]);
+  assert.deepEqual(lines(findings["eslint-disable-reason"]["scripts/check-dialog.mjs"]), [2]);
 });
