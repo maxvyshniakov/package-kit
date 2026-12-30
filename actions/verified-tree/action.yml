@@ -17,6 +17,9 @@ inputs:
   force:
     description: '"true" runs every plan without looking.'
     default: "false"
+  single-mode:
+    description: '"true" reuses a run of any branch, for a workflow that runs the same checks on main as elsewhere (no --release mode).'
+    default: "false"
   platform:
     description: 'The platform the checks run on, <os>-<arch> in Node''s names (linux-x64); only results from it count. Default: this runner''s.'
     default: ""
@@ -44,6 +47,7 @@ runs:
         PACKAGE_KIT_BRANCHES: ${{ inputs.branches }}
         PACKAGE_KIT_DEPTH: ${{ inputs.depth }}
         PACKAGE_KIT_FORCE: ${{ inputs.force }}
+        PACKAGE_KIT_SINGLE_MODE: ${{ inputs.single-mode }}
         PACKAGE_KIT_PLATFORM: ${{ inputs.platform }}
         PACKAGE_KIT_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         GITHUB_TOKEN: ${{ inputs.token }}

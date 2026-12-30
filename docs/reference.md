@@ -776,7 +776,7 @@ jobs:
 | `release.yml` | `command` (`bun run release:publish`), `enabled` (true), `slots` (`all`), `slot-wait` (0), `runner`, `timeout-minutes` (30); the caller grants `contents: write`, `packages: write` |
 | `actions/npm-publish` (an action, in the caller's own job) | `command` (`bun run release:publish`), `node-version` (26), `npm-version` (11.19.1; 11.5.1 or newer), `slots` (`all`), `slot-wait` (0), `token`; the job grants `contents: write`, `id-token: write`. See [publishing to npmjs.org](#publishing-to-npmjsorg) |
 | `actions/safe-checkout` (an action, used by every reusable checkout workflow) | `ref` (default), `fetch-depth` (`1`), `persist-credentials` (`true`), `token`, `require-file` (`package.json`); unsets `core.sparseCheckout`, removes `.git/info/sparse-checkout`, wipes corrupt/stale workspaces before checkout, and asserts `require-file` exists after checkout with one clean wipe-and-retry before failing |
-| `verified-tree.yml` | `plans` (required), `branches` (`["main", "dev"]`), `depth` (100), `force` (false), `platform` (the lookup runner's), `runner`; outputs `urls`, `tree`, `platform`; the caller grants `contents: read`, `checks: read`, `statuses: read`, `actions: read` to this job |
+| `verified-tree.yml` | `plans` (required), `branches` (`["main", "dev"]`), `depth` (100), `force` (false), `single-mode` (false), `platform` (the lookup runner's), `runner`; outputs `urls`, `tree`, `platform`; the caller grants `contents: read`, `checks: read`, `statuses: read`, `actions: read` to this job |
 | `update-package-kit.yml` | `version` (required `x.y.z`), `branch` (default repository branch), `verify` (`bun run verify`), `runner`; optional secret `token` (PAT/App token for pushing workflow edits or bypassing branch rules); bumps `@maxvyshniakov/package-kit` and workflow `@vX.Y.Z` refs, runs `package-kit hooks sync` when managed hooks are present, commits with `Changelog: none`, runs verify, and pushes directly when green or opens a pull request on failure (`release-npm.yml` dispatches `package-kit-released` when `vars.PACKAGE_KIT_CONSUMERS` and `secrets.DISPATCH_TOKEN` are set) |
 
 `runner` is `runs-on` as JSON and defaults to `'["ubuntu-latest"]'`. A private repository may name a self-hosted
@@ -817,7 +817,9 @@ main. `verified-tree.yml` looks for such a result before the heavy jobs start:
    ` + `, so `[{"name": "stories"}]` runs as `browser / stories`).
    A check run counts only when GitHub Actions ran it from the caller's own workflow file in the same release
    mode: `verify.yml` adds `--release` on `main` and on pull requests into `main`, so a pull request into `dev`
-   never verifies a main push.
+   never verifies a main push. `single-mode: true` drops the release-mode condition, for a workflow that runs the
+   same checks on every branch: a green `dev` run then stands for the push of that tree to `main`, and the other way
+   round. Leave it off when a plan's job is `verify.yml`: its `dev` run never made the `--release` checks.
    The platform is part of the plan: a tree counts as verified only for the OS and architecture it was checked on
    (`platform`, `<os>-<arch>` in Node's names, by default the lookup runner's). A commit status counts only when its
    context ends with that platform, in the local gate's parentheses (`Library checks (local, linux-x64)`) or after

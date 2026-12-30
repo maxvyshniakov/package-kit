@@ -404,3 +404,25 @@ test("the workflow's own file and release mode come from the Actions environment
   assert.equal(await runVerifiedTree(env, fetcher), 0);
   assert.equal(JSON.parse(outputs(env).urls).verify, "u");
 });
+
+test("single mode reuses a dev run for the same tree on main; by default release mode still has to match", async () => {
+  const lookup = async (extra, run = {}, labels = ["ubuntu-latest"], tree = TREE) => {
+    const { fetcher } = github({
+      commits: { [sha("a")]: TREE, [sha("b")]: tree },
+      branches: { main: [sha("a")], dev: [sha("b")] },
+      checkRuns: { [sha("b")]: [{ name: "check / verify", conclusion: "success", html_url: "u", labels, run: { head_branch: "dev", ...run } }] },
+    });
+    const env = actionEnv({ PACKAGE_KIT_PLATFORM: platform, ...extra });
+    assert.equal(await runVerifiedTree(env, fetcher), 0);
+    return JSON.parse(outputs(env).urls).verify;
+  };
+  const single = { PACKAGE_KIT_SINGLE_MODE: "true" };
+  for (const value of [undefined, "", "false"]) assert.equal(await lookup({ PACKAGE_KIT_SINGLE_MODE: value }), "", `single mode ${value}`);
+  assert.equal(await lookup(single), "u");
+  // The other direction: a main run stands for a dev push.
+  assert.equal(await lookup({ ...single, GITHUB_REF: "refs/heads/dev" }, { head_branch: "main" }), "u");
+  // Only the release mode is dropped: the workflow file, the platform and the tree still have to match.
+  assert.equal(await lookup(single, { path: ".github/workflows/light.yml" }), "");
+  assert.equal(await lookup(single, {}, ["macos-15"]), "");
+  assert.equal(await lookup(single, {}, ["ubuntu-latest"], OTHER_TREE), "");
+});

@@ -26,7 +26,10 @@
 #
 # A check run counts only when GitHub Actions ran it from the caller's own
 # workflow file in the same release mode (verify.yml's --release on main and on
-# pull requests into main). A tree counts as verified only for the platform it
+# pull requests into main). A workflow that runs the same checks on every
+# branch passes `single-mode: true`, so a green dev run also stands for the push
+# of that tree to main; leave it off with verify.yml, whose dev run skips the
+# --release checks. A tree counts as verified only for the platform it
 # was checked on: a commit status counts only when its context names the
 # `platform` (`Library checks (local, linux-x64)`, `verified-tree/linux-x64`),
 # so a green local gate on the Mac never skips the Linux run (the deprecated
@@ -54,6 +57,12 @@ on:
         default: 100
       force:
         description: Run every plan without looking, for a manual run that must check again.
+        type: boolean
+        default: false
+      single-mode:
+        description: >-
+          Reuse a run of any branch: set it when the caller's workflow runs the same checks on main as elsewhere.
+          Leave it off with verify.yml, which adds --release on main and on pull requests into main.
         type: boolean
         default: false
       platform:
@@ -103,4 +112,5 @@ jobs:
           branches: ${{ inputs.branches }}
           depth: ${{ inputs.depth }}
           force: ${{ inputs.force }}
+          single-mode: ${{ inputs.single-mode }}
           platform: ${{ inputs.platform }}

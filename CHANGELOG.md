@@ -4,6 +4,10 @@ Versions and release rules: [README.md](README.md#versioning).
 
 ## Unreleased
 
+### Added
+
+- `verified-tree.yml` and `actions/verified-tree`: `single-mode: true` reuses a green run of the same tree, workflow file and platform from any branch, so pushing a verified `dev` tree to `main` skips the repeat. For workflows without a separate `--release` mode; off by default, and callers of `verify.yml` leave it off (#45).
+
 ## 2.3.0 - 2026-12-25
 
 ### Added

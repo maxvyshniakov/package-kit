@@ -256,6 +256,9 @@ test("verified-tree.yml looks the tree up with read-only tokens and no checkout,
   assert.doesNotMatch(text, /actions\/checkout/);
   assert.match(text, /uses: maxvyshniakov\/package-kit\/actions\/verified-tree@v[\d.]+\n/);
   assert.match(text, /\n {4}outputs:\n {6}urls:\n(?: {8}.*\n)*? {8}value: \$\{\{ jobs\.lookup\.outputs\.urls \}\}\n/);
+  // Off by default: a caller that does not pass it keeps the release-mode match.
+  assert.match(text, /\n      single-mode:\n(?: {8}.*\n)*? {8}type: boolean\n {8}default: false\n/);
+  assert.match(text, /\n {10}single-mode: \$\{\{ inputs\.single-mode \}\}\n/);
   for (const { ref } of kitReferences(text)) assert.equal(ref, `v${KIT_VERSION}`);
   for (const [, command] of text.matchAll(/run: (.+)/g)) assert.doesNotMatch(command, /\$\{\{/, command);
 });
@@ -265,6 +268,8 @@ test("the verified-tree action runs its lookup with Node alone", () => {
   assert.match(text, /run: node "\$GITHUB_ACTION_PATH\/verified-tree\.mjs"\n/);
   assert.ok(fs.existsSync(path.resolve(kitRoot, "actions/verified-tree", "verified-tree.mjs")));
   assert.match(text, /PACKAGE_KIT_PLANS: \$\{\{ inputs\.plans \}\}\n/);
+  assert.match(text, /\n {2}single-mode:\n(?: {4}.*\n)*? {4}default: "false"\n/);
+  assert.match(text, /PACKAGE_KIT_SINGLE_MODE: \$\{\{ inputs\.single-mode \}\}\n/);
   assert.match(text, /PACKAGE_KIT_HEAD_SHA: \$\{\{ github\.event\.pull_request\.head\.sha \}\}\n/);
   assert.match(text, /\noutputs:\n {2}urls:\n(?: {4}.*\n)*? {4}value: \$\{\{ steps\.lookup\.outputs\.urls \}\}\n/);
 });

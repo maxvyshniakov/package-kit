@@ -16,7 +16,9 @@
 // A check run counts only when GitHub Actions ran it from the caller's own
 // workflow file in the same release mode (verify.yml adds --release on main
 // and on pull requests into main): a job of the same name elsewhere, or a
-// pull request into dev, checked something else.
+// pull request into dev, checked something else. PACKAGE_KIT_SINGLE_MODE=true
+// drops the release-mode part, for a repository whose checks are the same on
+// every branch: a green dev run then stands for the push to main.
 //
 // The platform is part of the plan (owner decision 2026-11-13): a tree counts
 // as verified only for the OS and architecture it was checked on, so a green
@@ -136,7 +138,8 @@ function client(repository, token, fetcher) {
 /**
  * Whether a workflow run checked what this run checks: verify.yml adds
  * --release on main and on pull requests into main, so a result counts only
- * from a run in the same mode, and only from the same workflow file.
+ * from a run in the same mode (unless the workflow has a single mode), and
+ * only from the same workflow file.
  */
 export function releaseMode({ event, head_branch: branch, pull_requests: pulls = [] }) {
   if (event === "pull_request" || event === "pull_request_target") return pulls.some(pull => pull.base?.ref === "main");
@@ -150,7 +153,7 @@ async function sameWorkflow(get, run, workflow, platform) {
   if (!workflow) return true;
   if (!job.run_id) return false;
   const workflowRun = await get(`/actions/runs/${job.run_id}`, { missing: {} });
-  return workflowRun.path === workflow.path && releaseMode(workflowRun) === workflow.release;
+  return workflowRun.path === workflow.path && (workflow.singleMode || releaseMode(workflowRun) === workflow.release);
 }
 
 /** A commit's passed results on the platform: the newest status per context and the latest check run per name. */
@@ -238,7 +241,11 @@ export async function runVerifiedTree(env = process.env, fetcher = fetch) {
   let tree = "";
   // The caller's workflow file, from owner/repo/<path>@<ref>.
   const workflowPath = env.GITHUB_WORKFLOW_REF?.replace(/^[^/]+\/[^/]+\//, "").replace(/@.*$/, "");
-  const workflow = workflowPath ? { path: workflowPath, release: env.GITHUB_REF === "refs/heads/main" || env.GITHUB_BASE_REF === "main" } : undefined;
+  const workflow = workflowPath ? {
+    path: workflowPath,
+    release: env.GITHUB_REF === "refs/heads/main" || env.GITHUB_BASE_REF === "main",
+    singleMode: env.PACKAGE_KIT_SINGLE_MODE === "true",
+  } : undefined;
   if (env.PACKAGE_KIT_FORCE === "true") {
     lines.push("- forced: every plan runs");
   } else try {
