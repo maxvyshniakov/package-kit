@@ -11,7 +11,10 @@ export default {
   // npmjs.org, from .github/workflows/release-npm.yml (trusted publishing, provenance).
   publish: { registry: "npm", access: "public" },
   // The rules' own test holds their examples of perfBudget calls and timing assertions.
-  testHygiene: { exclude: ["**/node_modules/**", "test/test-hygiene.test.mjs"] },
+  testHygiene: {
+    exclude: ["**/node_modules/**", "test/test-hygiene.test.mjs"],
+    rules: ["fixed-sleep", "timing-assert", "unguarded-loop-assert", "conditional-assert"],
+  },
   packedConsumer: {
     // Plain JavaScript; there are no declarations to type-check.
     types: false,

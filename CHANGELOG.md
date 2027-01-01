@@ -4,6 +4,10 @@ Versions and release rules: [README.md](README.md#versioning).
 
 ## Unreleased
 
+### Added
+
+- `test-hygiene`: two opt-in rules (`testHygiene.rules`) for assertions a passing test may never have run. `unguarded-loop-assert` flags assertions in a loop over a collection that may be empty, without a check before it that it is not; `conditional-assert` flags assertions behind an `if` without `else`. `expect.assertions(n)` satisfies both. They are exported as `CANNOT_FAIL_RULES`, `unguardedLoopAssertFindings` and `conditionalAssertFindings`, apart from `EXTRA_RULES`, and their counts go into `extraBaseline` when set (#46).
+
 ### Fixed
 
 - `release-gate`: on macOS, the software-compositing probe and the wrapped Chromium executables start with `--use-mock-keychain --password-store=basic`, so a Chromium started without Playwright does not ask for access to the login keychain ("Chromium Safe Storage").

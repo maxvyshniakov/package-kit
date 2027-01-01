@@ -131,7 +131,7 @@ The keys are `CONFIG_KEYS` and `NOTIFY_KEYS` in `src/config.mjs`; a test keeps t
 | `notify` | Requests `publish.notify`'s workflows again. |
 | `packed-consumer [--keep]` | Packs (or, from `publish`, takes the archive it is about to upload), installs into a temporary consumer, imports every entrypoint in plain Node, type-checks under `nodenext` without `skipLibCheck`, then runs the probes. Optional peers are not installed. |
 | `shoot <story id filter...> [<url>\|--url=] [--theme=] [--width=] [--browser=] [--out=] [--viewport]` | [Story screenshots](#story-screenshots) from a running Storybook, under a lease of `shoot.slots`. |
-| `test-hygiene [--init [--reason TEXT]\|--update] [--base REF] [--warn-lowered]` | [Shrink-only test rules](#test-hygiene): fixed sleeps, timing assertions outside the perf suite, and opt-in UI, CSS/DOM, browser-sleep, console-spy and browser-mock rules; opt-in [consumer rules](#consumer-rules) over application sources. Runs without `package-kit.config.mjs` too. |
+| `test-hygiene [--init [--reason TEXT]\|--update] [--base REF] [--warn-lowered]` | [Shrink-only test rules](#test-hygiene): fixed sleeps, timing assertions outside the perf suite, and opt-in UI, CSS/DOM, browser-sleep, console-spy, browser-mock and cannot-fail rules; opt-in [consumer rules](#consumer-rules) over application sources. Runs without `package-kit.config.mjs` too. |
 | `tls`, `adopt`, `rust` | Removed in 0.10.0: each exits 1 and says what to use instead. |
 | `friction`, `file-budget`, `serve` | Removed in 2.0.0: each exits 1 and says what to use instead (`mastack friction`, a project script/linter, or a general HTTP server). |
 | `verify`, `pre-push`, `heavy`, `checks`, `verified-tree` | Removed in 2.0.0: each exits 1 and points to `lanefather verify`, `lanefather hooks sync`, `slotfather run`, `actions/browser-checks`, or `verified-tree.yml`. |
@@ -151,12 +151,18 @@ The keys are `CONFIG_KEYS` and `NOTIFY_KEYS` in `src/config.mjs`; a test keeps t
 | `browser-fixed-sleep` (opt-in) | fixed sleeps in `browserChecks` minus `browserExclude`: `waitForTimeout(...)`, `new Promise(... setTimeout(..., ms))`, unpaired `setTimeout(..., ms)`, local/imported sleep wrappers (`pause`, `sleep`, `delay`, `wait`, including default-parameter wrappers), `browser("wait", <ms>)` CLI-wrapper waits (numeric literals, numeric strings, and pure numeric expressions), and string-evaluated sleeps in `eval`/`evaluate`/`page`/`chrome`/`browser("eval", ...)` | `setTimeout(..., 0)`, `browser("wait", 0)` and non-numeric `browser("wait", <selector>)`, 1-arg `setTimeout(cb)` macrotask yields, `clearTimeout(<handle>)`-paired watchdogs, and `// sleep-ok: <reason>` comments |
 | `unfiltered-console-spy` (opt-in) | suppressing `spyOn(console, "error" \| "warn")` (`.mockImplementation*` / `.mockReturnValue*`) without total call accountability, including `beforeEach` spies missing `afterEach` checks, negated partial matchers, and subset filters | `expect(spy).not.toHaveBeenCalled()` (or `expect(console.error).not.toHaveBeenCalled()`), `toHaveBeenCalledTimes(0)`, exhaustive `spy.mock.calls` equality, or exact call-count paired with positive argument assertions |
 | `inline-browser-mock` (opt-in) | inline `ResizeObserver` / `matchMedia` `stubGlobal`, `Object.defineProperty`, `spyOn`, direct dot/bracket assignments (including TypeScript casts), and inline `ResizeObserver` classes in test files outside `mockAdapters` | shared adapters matching `mockAdapters` and restoring a saved original global in scope |
+| `unguarded-loop-assert` (opt-in) | `expect(...)` / `assert.*(...)` inside a `for...of`, an index loop (`i < items.length`, `i < count`) or a `.forEach(...)` over a collection that may be empty, so the test passes without asserting | array literals, `const` tables of them and numeric bounds; a check before the loop, in the same test, that the collection is not empty: `expect(items.length).toBeGreaterThan(0)`, `expect(items).toHaveLength(<n>)`, `expect(items).not.toHaveLength(0)`, equality with a non-empty value, `assert.ok(items.length > 0)`, `assert.ok(items.some(...))`, `if (items.length === 0) throw ...`; `expect.assertions(<n>)` |
+| `conditional-assert` (opt-in) | `expect(...)` / `assert.*(...)` inside an `if` without `else`, so the test passes when the condition does not hold | an `else` branch, a branch that returns before further assertions, guards (`if (!el) throw ...`, `assert.fail(...)`), `expect.assertions(<n>)` |
 
-Only the helper exempts an assertion, in the perf suite as anywhere. Each file calling it must match `perfSuite`, or its
+The last two rules judge each test on its own: a loop or `if` around whole `test(...)` calls is not a finding, and a
+guard in another test does not count. They read the source without running it: a guard behind another `if`, on another
+expression, or inside a helper the test calls is not seen.
+
+Only the helper exempts a timing assertion, in the perf suite as anywhere. Each file calling it must match `perfSuite`, or its
 budgets never hold: that fails outright. The perf suite is the repository's own command: it runs those files alone,
 with `PACKAGE_KIT_PERF_BUDGETS=enforce`, and the ordinary test command leaves them out.
 
-The counts live in a baseline (`test-hygiene-baseline.json`, plus an optional `extraBaseline` for the six extra rules) and only shrink:
+The counts live in a baseline (`test-hygiene-baseline.json`, plus an optional `extraBaseline` for the eight extra rules, `classname-split` to `conditional-assert`) and only shrink:
 
 - `package-kit test-hygiene --init` writes any missing configured baseline file(s) with today's counts; it never overwrites an existing baseline and exits 1 when all configured baselines already exist.
 - The check fails when a file gains a finding or a new file has one, naming each line.
@@ -169,7 +175,7 @@ The counts live in a baseline (`test-hygiene-baseline.json`, plus an optional `e
 // package-kit.config.mjs, all optional
 testHygiene: {
   baseline: "test-hygiene-baseline.json",
-  // extraBaseline: "test-hygiene-extra-baseline.json", // optional separate baseline for the 6 extra rules
+  // extraBaseline: "test-hygiene-extra-baseline.json", // optional separate baseline for the 8 extra rules
   tests: ["**/*.{test,spec}.{js,mjs,cjs,ts,tsx,jsx,mts,cts}", "test/**/*.{js,mjs,cjs,ts,tsx,py}", "tests/**/*.{js,mjs,cjs,ts,tsx,py,rs,swift}", /* ... */],
   exclude: ["**/node_modules/**", "**/dist/**", "**/fixtures/**"],
   perfSuite: ["**/*.perf.{js,mjs,ts,tsx}", "**/perf/**", "**/test_perf_*.py", "**/*perf*.test.*"],
@@ -178,7 +184,7 @@ testHygiene: {
   // mockAdapters: ["packages/my-lib/src/test/**"],
   // consumer: true,                         // adds the consumer rules (below)
   ui: true,                                  // adds ui-assertion (unit tests: keep end-to-end tests out of `tests`)
-  // rules: ["fixed-sleep", "timing-assert", "ui-assertion", "classname-split", "css-file-read", "unasserted-computed-style-spy", "browser-fixed-sleep", "unfiltered-console-spy", "inline-browser-mock"],
+  // rules: ["fixed-sleep", "timing-assert", "ui-assertion", "classname-split", "css-file-read", "unasserted-computed-style-spy", "browser-fixed-sleep", "unfiltered-console-spy", "inline-browser-mock", "unguarded-loop-assert", "conditional-assert"],
 },
 ```
 

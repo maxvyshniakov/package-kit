@@ -15,6 +15,9 @@
 //                  toHaveClass(...), an asserted .className, classList, getAttribute("class"),
 //                  or .matches(".<class>"), or a string holding a CSS declaration
 //                  (`"color: var(--x);"`) inside an assertion.
+//   unguarded-loop-assert, conditional-assert
+//                  (opt-in, testHygiene.rules) assertions a passing test may never have run, in
+//                  test-hygiene-cannot-fail.mjs.
 //   eslint-disable-reason, package-override
 //                  (opt-in, testHygiene.consumer) rules over an application's own sources, in
 //                  test-hygiene-consumer.mjs. Their baseline is a file of its own that also
@@ -40,6 +43,12 @@ import {
   parseCallArgs,
 } from "./test-hygiene-lex.mjs";
 import {
+  CANNOT_FAIL_HINTS,
+  CANNOT_FAIL_RULES,
+  conditionalAssertFindings,
+  unguardedLoopAssertFindings,
+} from "./test-hygiene-cannot-fail.mjs";
+import {
   CONSUMER_DEFAULTS,
   CONSUMER_HINTS,
   CONSUMER_RULES,
@@ -60,6 +69,7 @@ import {
 } from "./test-hygiene-rules.mjs";
 
 export {
+  CANNOT_FAIL_RULES,
   CONSUMER_RULES,
   EXTRA_RULES,
   RULE_HINTS,
@@ -67,6 +77,7 @@ export {
   classNameSplitFindings,
   collapseSnippet,
   computedStyleSpyFindings,
+  conditionalAssertFindings,
   cssFileReadFindings,
   enclosingScope,
   eslintDisableFindings,
@@ -79,10 +90,11 @@ export {
   parseCallArgs,
   scanExtraSource,
   unfilteredConsoleSpyFindings,
+  unguardedLoopAssertFindings,
 };
 
 export const CORE_RULES = ["fixed-sleep", "timing-assert", "ui-assertion"];
-export const RULES = [...CORE_RULES, ...EXTRA_RULES, ...CONSUMER_RULES];
+export const RULES = [...CORE_RULES, ...EXTRA_RULES, ...CANNOT_FAIL_RULES, ...CONSUMER_RULES];
 export const DEFAULTS = {
   baseline: "test-hygiene-baseline.json",
   extraBaseline: null,
@@ -597,6 +609,7 @@ const JS_EXTRA_TEST_RULES = new Set([
   "unasserted-computed-style-spy",
   "unfiltered-console-spy",
   "inline-browser-mock",
+  ...CANNOT_FAIL_RULES,
 ]);
 
 /** Every finding per rule and file, and the perf-helper callers outside the perf suite. */
@@ -655,6 +668,8 @@ export function scan(root, settings, files = listFiles(root)) {
         if (ruleSet.has("unasserted-computed-style-spy")) add("unasserted-computed-style-spy", computedStyleSpyFindings(text, m));
         if (ruleSet.has("unfiltered-console-spy")) add("unfiltered-console-spy", unfilteredConsoleSpyFindings(text, m));
         if (ruleSet.has("inline-browser-mock") && !isMockAdapter(file)) add("inline-browser-mock", inlineBrowserMockFindings(text, m));
+        if (ruleSet.has("unguarded-loop-assert")) add("unguarded-loop-assert", unguardedLoopAssertFindings(text, m));
+        if (ruleSet.has("conditional-assert")) add("conditional-assert", conditionalAssertFindings(text, m));
       }
     }
 
@@ -840,7 +855,7 @@ export function runTestHygiene({ root, config = {}, args = [], env = process.env
     && path.resolve(root, settings.extraBaseline) !== path.resolve(root, settings.baseline);
   if (hasDistinctExtra) {
     const core = settings.rules.filter(rule => CORE_RULES.includes(rule));
-    const extra = settings.rules.filter(rule => EXTRA_RULES.includes(rule));
+    const extra = settings.rules.filter(rule => EXTRA_RULES.includes(rule) || CANNOT_FAIL_RULES.includes(rule));
     if (core.length) groups.push({ name: settings.baseline, rules: core });
     if (extra.length) groups.push({ name: settings.extraBaseline, rules: extra });
   } else if (testRules.length || !consumer.length) {
@@ -949,7 +964,7 @@ export function runTestHygiene({ root, config = {}, args = [], env = process.env
   if (failedRules.has("fixed-sleep")) printError("Wait for the condition instead (an event, a poll with a deadline), or mark a wait that must be fixed with `sleep-ok: <reason>`.");
   if (failedRules.has("timing-assert")) printError(`Move a budget into the perf helper (perfBudget / perf_budget), give a functional deadline a bound of at least ${FLOOR_SECONDS} s, or a tighter one a \`load-tolerant: <why>\` comment.`);
   for (const rule of failedRules) {
-    const hint = RULE_HINTS[rule] ?? CONSUMER_HINTS[rule];
+    const hint = RULE_HINTS[rule] ?? CANNOT_FAIL_HINTS[rule] ?? CONSUMER_HINTS[rule];
     if (hint) printError(hint);
   }
   if (!failed) print(`test-hygiene: ok (${settings.rules.join(", ")}; ${scannedFiles})`);

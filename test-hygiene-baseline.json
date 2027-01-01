@@ -2,6 +2,20 @@
   "version": 1,
   "rules": {
     "fixed-sleep": {},
-    "timing-assert": {}
+    "timing-assert": {},
+    "unguarded-loop-assert": {
+      "test/changelog.test.mjs": 1,
+      "test/cli.test.mjs": 1,
+      "test/config.test.mjs": 6,
+      "test/properties.test.mjs": 3,
+      "test/workflows.test.mjs": 10
+    },
+    "conditional-assert": {
+      "test/changelog.test.mjs": 1,
+      "test/config.test.mjs": 1,
+      "test/packages.test.mjs": 2,
+      "test/properties.test.mjs": 4,
+      "test/verified-tree.test.mjs": 1
+    }
   }
 }
