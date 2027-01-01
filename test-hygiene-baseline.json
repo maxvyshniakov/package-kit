@@ -7,11 +7,12 @@
       "test/changelog.test.mjs": 1,
       "test/cli.test.mjs": 1,
       "test/config.test.mjs": 6,
-      "test/properties.test.mjs": 3,
-      "test/workflows.test.mjs": 10
+      "test/properties.test.mjs": 4,
+      "test/workflows.test.mjs": 11
     },
     "conditional-assert": {
       "test/changelog.test.mjs": 1,
+      "test/chromium.test.mjs": 1,
       "test/config.test.mjs": 1,
       "test/packages.test.mjs": 2,
       "test/properties.test.mjs": 4,

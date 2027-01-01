@@ -8,7 +8,8 @@ const USAGE = `Usage: package-kit <command>
         [--browser=chromium,firefox,webkit,safari] [--out=<dir>] [--viewport]
                                    screenshot Storybook stories, under a lease of shoot.slots
   test-hygiene [--init [--reason TEXT]|--update] [--base REF] [--warn-lowered]
-                                   shrink-only test rules: fixed sleeps, timing assertions, UI/CSS/DOM/console/mock rules;
+                                   shrink-only test rules: fixed sleeps, timing assertions, UI/CSS/DOM/console/mock rules,
+                                   cannot-fail rules: assertions in a loop or an if that may never run;
                                    consumer rules: eslint-disable without a reason, unmarked package overrides
   hooks <install|sync|check|status>
                                    manage the package-specific commit-msg changelog guard

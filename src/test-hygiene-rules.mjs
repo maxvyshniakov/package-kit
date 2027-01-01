@@ -18,6 +18,7 @@ import {
   maskJs,
   parseCallArgs,
 } from "./test-hygiene-lex.mjs";
+import { conditionalAssertFindings, unguardedLoopAssertFindings } from "./test-hygiene-cannot-fail.mjs";
 
 export const EXTRA_RULES = [
   "classname-split",
@@ -963,7 +964,7 @@ export function inlineBrowserMockFindings(text, masked = maskJs(text)) {
   return found.sort((a, b) => a.line - b.line);
 }
 
-/** Run all consolidated JS/TS extra rules on a single source string. */
+/** Run the JS/TS extra rules, and the cannot-fail rules that `rules` names, on a single source string. */
 export function scanExtraSource(text, rules = EXTRA_RULES) {
   const masked = maskJs(text);
   const out = {};
@@ -973,5 +974,7 @@ export function scanExtraSource(text, rules = EXTRA_RULES) {
   if (rules.includes("browser-fixed-sleep")) out["browser-fixed-sleep"] = browserFixedSleepFindings(text, masked);
   if (rules.includes("unfiltered-console-spy")) out["unfiltered-console-spy"] = unfilteredConsoleSpyFindings(text, masked);
   if (rules.includes("inline-browser-mock")) out["inline-browser-mock"] = inlineBrowserMockFindings(text, masked);
+  if (rules.includes("unguarded-loop-assert")) out["unguarded-loop-assert"] = unguardedLoopAssertFindings(text, masked);
+  if (rules.includes("conditional-assert")) out["conditional-assert"] = conditionalAssertFindings(text, masked);
   return out;
 }

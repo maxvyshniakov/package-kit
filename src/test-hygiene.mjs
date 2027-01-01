@@ -69,6 +69,7 @@ import {
 } from "./test-hygiene-rules.mjs";
 
 export {
+  CANNOT_FAIL_HINTS,
   CANNOT_FAIL_RULES,
   CONSUMER_RULES,
   EXTRA_RULES,
