@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { EventEmitter } from "node:events";
 import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
@@ -280,6 +281,50 @@ test("a step whose command cannot be started fails its leg, and the gate records
     assert.equal(state.failedLeg, "install");
     assert.equal(state.exitCode, 127);
     assert.equal(fixture.github.statuses[0]?.state, "failure");
+  } finally {
+    fixture.cleanup();
+  }
+});
+
+test("a step that runs out of file descriptors fails its leg once and is no longer signalled", async () => {
+  // EMFILE: spawn() returns a child without pipes that emits "error", then "close".
+  const start = () => {
+    const child = Object.assign(new EventEmitter(), { stdout: undefined, stderr: undefined, signals: [] });
+    child.kill = signal => child.signals.push(signal);
+    setImmediate(() => child.emit("error", Object.assign(new Error("spawn bun EMFILE"), { code: "EMFILE" })));
+    return child;
+  };
+  const fixture = gateFixture();
+  const before = process.listeners("SIGTERM");
+  // The gate reads the load as soon as the failed step returns: between the two events.
+  const run = async betweenEvents => {
+    let child;
+    const gate = await fixture.gate([], {
+      spawn: () => (child = start()),
+      loadavg: () => {
+        betweenEvents();
+        child.emit("close", -24, null);
+        return [0, 0, 0];
+      },
+    });
+    return { ...gate, child };
+  };
+  try {
+    const failed = await run(() => {});
+    assert.equal(failed.result, 1, failed.output);
+    assert.match(failed.output, /bun: spawn bun EMFILE/);
+    assert.match(failed.output, /FAIL install .*exit 127/);
+    const state = readGateState(path.join(fixture.root, ".git/package-kit-gate"), fixture.sha);
+    assert.equal(state.failedLeg, "install");
+    assert.equal(state.exitCode, 127);
+    assert.equal(fixture.github.statuses[0]?.state, "failure");
+
+    // Only the gate's own listener: the test runner has one too.
+    const stopped = await run(() => {
+      for (const listener of process.listeners("SIGTERM")) if (!before.includes(listener)) listener("SIGTERM");
+    });
+    assert.equal(stopped.result, 143, stopped.output);
+    assert.deepEqual(stopped.child.signals, []);
   } finally {
     fixture.cleanup();
   }

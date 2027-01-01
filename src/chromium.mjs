@@ -185,6 +185,16 @@ function shortTmpDir(platform = process.platform) {
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
+/**
+ * Waits for `promise`, but at most `ms`. The timer holds the event loop while
+ * it waits, so Node cannot exit before the caller cleans up, and not after.
+ */
+function waitAtMost(promise, ms) {
+  let timer;
+  const expired = new Promise(resolve => { timer = setTimeout(resolve, ms); });
+  return Promise.race([promise, expired]).finally(() => clearTimeout(timer));
+}
+
 async function probeCompositing(executable, { timeout = 30_000, platform = process.platform, extraArgs = [] } = {}) {
   const baseTmp = shortTmpDir(platform);
   const profile = fs.mkdtempSync(path.join(baseTmp, "package-kit-chromium-"));
@@ -207,6 +217,8 @@ async function probeCompositing(executable, { timeout = 30_000, platform = proce
   let startError;
   let socket;
   let timer;
+  let failed = false;
+  const request = new AbortController();
   try {
     // A browser that cannot start reports it as an "error" event (ENOENT,
     // EACCES) or as a throw (ENOTDIR), depending on the code.
@@ -226,7 +238,7 @@ async function probeCompositing(executable, { timeout = 30_000, platform = proce
     });
     // The rest of stderr arrives by "close", which a surviving child of the
     // browser can hold back: wait for it, but not for long.
-    settled = exited.then(() => Promise.race([closed, sleep(1000)]));
+    settled = exited.then(() => waitAtMost(closed, 1000));
     const hasExited = () => child.exitCode !== null || child.signalCode !== null;
     const exitError = async () => {
       await settled;
@@ -244,7 +256,9 @@ async function probeCompositing(executable, { timeout = 30_000, platform = proce
       if (!port) await sleep(100);
     }
     const query = async () => {
-      const version = await (await fetch(`http://127.0.0.1:${port}/json/version`)).json();
+      const version = await (await fetch(`http://127.0.0.1:${port}/json/version`, { signal: request.signal })).json();
+      // The probe can end while this waits; nothing would close the socket then.
+      request.signal.throwIfAborted();
       socket = new WebSocket(version.webSocketDebuggerUrl);
       return await new Promise((resolve, reject) => {
         socket.addEventListener("open", () => socket.send(JSON.stringify({ id: 1, method: "SystemInfo.getInfo" })));
@@ -267,10 +281,14 @@ async function probeCompositing(executable, { timeout = 30_000, platform = proce
     } catch (error) {
       // A dying browser drops its connection just before its exit is seen; the
       // exit and its stderr say more (and decide the --no-sandbox retry).
-      if (!hasExited()) await Promise.race([exited, sleep(500)]);
+      if (!hasExited()) await waitAtMost(exited, 500);
       throw hasExited() ? await exitError() : error;
     }
+  } catch (error) {
+    failed = true;
+    throw error;
   } finally {
+    request.abort();
     clearTimeout(timer);
     socket?.close();
     if (child) {
@@ -280,7 +298,14 @@ async function probeCompositing(executable, { timeout = 30_000, platform = proce
       clearTimeout(killer);
       child.stderr?.destroy();
     }
-    fs.rmSync(profile, { recursive: true, force: true });
+    // A surviving child of the browser can still write here. Not rmSync: on
+    // Node 26 it gives up at once, without waiting retryDelay (50 ms).
+    try {
+      await fs.promises.rm(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    } catch (error) {
+      // The probe's own error says more, and decides the --no-sandbox retry.
+      if (!failed) throw error;
+    }
   }
 }
 

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
+import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -139,6 +140,41 @@ server.listen(0, "127.0.0.1", () => {
 process.on("SIGTERM", () => { server.close(); process.exit(0); });
 `;
 
+// The fake's SystemInfo.getInfo answer, for tests that replace it.
+const answer = /socket\.on\("data", \(\) => \{[\s\S]*?\n {2}\}\);/;
+
+/** Kills the process whose pid a fake browser wrote to `file`, if it did and the process still runs. */
+function killRecorded(file) {
+  if (!fs.existsSync(file)) return;
+  try {
+    process.kill(Number(fs.readFileSync(file, "utf8")), "SIGKILL");
+  } catch (error) {
+    if (error.code !== "ESRCH") throw error;
+  }
+}
+
+/**
+ * Runs `run` with a TMPDIR of its own, so a probe running elsewhere on the
+ * machine is not taken for a leak; short, because the probe swaps a long one
+ * for /tmp.
+ */
+async function withProbeTmp(run) {
+  const tmp = fs.mkdtempSync(path.join(fs.existsSync("/tmp") ? "/tmp" : os.tmpdir(), "pk-probe-"));
+  const before = process.env.TMPDIR;
+  process.env.TMPDIR = tmp;
+  try {
+    await run(tmp);
+  } finally {
+    if (before === undefined) delete process.env.TMPDIR;
+    else process.env.TMPDIR = before;
+    for (const entry of fs.readdirSync(tmp)) {
+      const locked = path.join(tmp, entry, "locked");
+      if (fs.existsSync(locked)) fs.chmodSync(locked, 0o700);
+    }
+    await fs.promises.rm(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  }
+}
+
 test("compositingStatus retries once with --no-sandbox on Linux when Chromium dies with a sandbox error", async () => {
   const dir = tempRepository({ "fake-chrome": fakeChromiumScript });
   const exe = path.join(dir.root, "fake-chrome");
@@ -166,25 +202,129 @@ test("compositingStatus fails fast on signal death without retrying --no-sandbox
 });
 
 test("compositingStatus reports a DevTools connection or a Chromium lost before the answer, not a timeout", { concurrency: true }, async t => {
-  const answer = /socket\.on\("data", \(\) => \{[\s\S]*?\n {2}\}\);/;
   assert.match(fakeChromiumScript, answer);
   const die = 'process.stderr.write("GPU process crashed\\n", () => process.exit(3));';
   await Promise.all([
     ["connection dropped, Chromium alive", "socket.destroy();", /DevTools connection closed/],
     ["connection closed cleanly, Chromium alive", "socket.end(Buffer.from([0x88, 0]));", /DevTools connection closed/],
     ["Chromium exits", die, /Chromium exited 3: GPU process crashed/],
-    // A process the browser started can hold its connection and stderr open.
-    ["Chromium exits, a child of its keeps the connection", `require("node:child_process").spawn("sleep", ["6"], { stdio: ["ignore", "ignore", "inherit", socket], detached: true }).unref(); ${die}`, /Chromium exited 3: GPU process crashed/],
-  ].map(([name, onRequest, expected]) => t.test(name, async () => {
+    // A process the browser started can hold its connection and stderr open. It
+    // outlives the subtest's timeout, so waiting for it fails the subtest.
+    ["Chromium exits, a child of its keeps the connection", `const held = require("node:child_process").spawn("sleep", ["120"], { stdio: ["ignore", "ignore", "inherit", socket], detached: true }); fs.writeFileSync(process.argv[1] + ".pid", String(held.pid)); held.unref(); ${die}`, /Chromium exited 3: GPU process crashed/],
+  ].map(([name, onRequest, expected]) => t.test(name, { timeout: 15_000 }, async t => {
     const dir = tempRepository({ "fake-chrome": fakeChromiumScript.replace(answer, () => `socket.once("data", () => { ${onRequest} });`) });
     const exe = path.join(dir.root, "fake-chrome");
     fs.chmodSync(exe, 0o755);
+    // A hook, not finally: it also runs when the subtest times out.
+    t.after(() => {
+      killRecorded(`${exe}.pid`);
+      dir.cleanup();
+    });
+    await assert.rejects(compositingStatus(exe, { platform: "darwin", timeout: 4000, extraArgs: ["--no-sandbox"] }), expected);
+  })));
+});
+
+test("compositingStatus leaves no timer running", async () => {
+  const timers = () => process.getActiveResourcesInfo().filter(resource => resource === "Timeout").length;
+  for (const [name, onRequest, expected] of [
+    ["answered"],
+    ["Chromium exits", "process.exit(3);", /Chromium exited 3/],
+    ["connection dropped, then Chromium exits", "socket.destroy(); setTimeout(() => process.exit(3), 20);", /Chromium exited 3/],
+  ]) {
+    const script = onRequest ? fakeChromiumScript.replace(answer, () => `socket.once("data", () => { ${onRequest} });`) : fakeChromiumScript;
+    const dir = tempRepository({ "fake-chrome": script });
+    const exe = path.join(dir.root, "fake-chrome");
+    fs.chmodSync(exe, 0o755);
     try {
-      await assert.rejects(compositingStatus(exe, { platform: "darwin", timeout: 4000, extraArgs: ["--no-sandbox"] }), expected);
+      const before = timers();
+      const probe = compositingStatus(exe, { platform: "darwin", timeout: 5000, extraArgs: ["--no-sandbox"] });
+      if (expected) await assert.rejects(probe, expected, name);
+      else await probe;
+      assert.equal(timers() - before, 0, name);
     } finally {
       dir.cleanup();
     }
-  })));
+  }
+});
+
+test("compositingStatus drops a DevTools request that is answered after Chromium exited", { timeout: 30_000 }, async () => {
+  // The fake browser hands the accepted /json/version connection to a helper and
+  // exits. The helper answers once the probe has rejected, unless the probe
+  // closed the connection; what the probe does next arrives at `devtools`.
+  let report;
+  const outcome = new Promise(resolve => { report = resolve; });
+  let probeDone;
+  const rejected = new Promise(resolve => { probeDone = resolve; });
+  const devtools = http.createServer(async (request, response) => {
+    if (request.url === "/closed") report("request closed");
+    else await rejected;
+    response.end();
+  });
+  devtools.on("upgrade", (request, socket) => {
+    socket.destroy();
+    report("WebSocket opened");
+  });
+  await new Promise(resolve => { devtools.listen(0, "127.0.0.1", resolve); });
+  const base = `127.0.0.1:${devtools.address().port}`;
+  const body = JSON.stringify({ webSocketDebuggerUrl: `ws://${base}/devtools/browser` });
+  const helper = `
+const net = require("node:net");
+const socket = new net.Socket({ fd: 3 });
+const closed = () => fetch("http://${base}/closed").finally(() => process.exit());
+socket.on("error", closed).on("end", closed).resume();
+fetch("http://${base}/rejected").then(() => socket.write(${JSON.stringify(`HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: ${body.length}\r\n\r\n${body}`)}));
+`;
+  const jsonVersion = /res\.writeHead\(200[\s\S]*?\n {4}return;/;
+  assert.match(fakeChromiumScript, jsonVersion);
+  const handOver = `const helper = require("node:child_process").spawn(process.execPath, ["-e", ${JSON.stringify(helper)}], { stdio: ["ignore", "ignore", "ignore", req.socket], detached: true });
+    fs.writeFileSync(process.argv[1] + ".pid", String(helper.pid));
+    process.exit(3);`;
+  const dir = tempRepository({ "fake-chrome": fakeChromiumScript.replace(jsonVersion, () => handOver) });
+  const exe = path.join(dir.root, "fake-chrome");
+  fs.chmodSync(exe, 0o755);
+  try {
+    await assert.rejects(compositingStatus(exe, { platform: "darwin", timeout: 5000, extraArgs: ["--no-sandbox"] }), /Chromium exited 3/);
+    probeDone();
+    assert.equal(await outcome, "request closed");
+  } finally {
+    killRecorded(`${exe}.pid`);
+    devtools.closeAllConnections();
+    devtools.close();
+    dir.cleanup();
+  }
+});
+
+test("compositingStatus removes a profile that a child of the exited Chromium still writes to", async () => {
+  await withProbeTmp(async tmp => {
+    // Writes for 250 ms after its first file; the browser exits once that exists.
+    const writer = `
+const fs = require("node:fs");
+const end = Date.now() + 250;
+try { for (let i = 0; Date.now() < end; i += 1) fs.writeFileSync(process.argv[1] + "/crash-" + i, ""); } catch {}
+`;
+    const exe = path.join(tmp, "fake-chrome");
+    fs.writeFileSync(exe, `#!/usr/bin/env node
+const fs = require("node:fs");
+const profile = process.argv.find(arg => arg.startsWith("--user-data-dir=")).slice("--user-data-dir=".length);
+require("node:child_process").spawn(process.execPath, ["-e", ${JSON.stringify(writer)}, profile], { stdio: "ignore", detached: true }).unref();
+while (!fs.existsSync(profile + "/crash-0"));
+process.exit(3);
+`, { mode: 0o755 });
+    await assert.rejects(compositingStatus(exe, { platform: "darwin", timeout: 5000 }), /Chromium exited 3/);
+    assert.deepEqual(fs.readdirSync(tmp), ["fake-chrome"]);
+  });
+});
+
+test("a profile that cannot be removed does not hide why Chromium failed, nor the --no-sandbox retry", { skip: process.getuid?.() === 0 && "root removes files from a read-only directory" }, async () => {
+  await withProbeTmp(async tmp => {
+    const exe = path.join(tmp, "fake-chrome");
+    const lockProfile = 'fs.mkdirSync(profile + "/locked"); fs.writeFileSync(profile + "/locked/file", ""); fs.chmodSync(profile + "/locked", 0o500);';
+    const sandboxed = 'if (!args.includes("--no-sandbox")) {';
+    assert.ok(fakeChromiumScript.includes(sandboxed));
+    fs.writeFileSync(exe, fakeChromiumScript.replace(sandboxed, () => `${sandboxed} ${lockProfile}`), { mode: 0o755 });
+    await assert.rejects(compositingStatus(exe, { platform: "darwin", timeout: 5000 }), /Chromium exited .*No usable sandbox/);
+    assert.equal(softwareCompositing(await compositingStatus(exe, { platform: "linux", timeout: 5000 })), true);
+  });
 });
 
 test("compositingStatus starts Chromium with a mock keychain on macOS only", async () => {
@@ -206,14 +346,9 @@ test("compositingStatus starts Chromium with a mock keychain on macOS only", asy
 });
 
 test("compositingStatus rejects and removes its profile when Chromium cannot be started", async () => {
-  // A TMPDIR of the test's own, so a probe running elsewhere on the machine is
-  // not taken for a leak; short, because the probe swaps a long one for /tmp.
-  const tmp = fs.mkdtempSync(path.join(fs.existsSync("/tmp") ? "/tmp" : os.tmpdir(), "pk-probe-"));
-  const notExecutable = path.join(tmp, "not-executable");
-  fs.writeFileSync(notExecutable, "#!/bin/sh\n", { mode: 0o644 });
-  const before = process.env.TMPDIR;
-  process.env.TMPDIR = tmp;
-  try {
+  await withProbeTmp(async tmp => {
+    const notExecutable = path.join(tmp, "not-executable");
+    fs.writeFileSync(notExecutable, "#!/bin/sh\n", { mode: 0o644 });
     for (const [executable, code] of [
       [path.join(tmp, "missing"), "ENOENT"],
       [notExecutable, "EACCES"],
@@ -227,11 +362,7 @@ test("compositingStatus rejects and removes its profile when Chromium cannot be 
       });
       assert.deepEqual(fs.readdirSync(tmp), ["not-executable"], `${code} left a profile behind`);
     }
-  } finally {
-    if (before === undefined) delete process.env.TMPDIR;
-    else process.env.TMPDIR = before;
-    fs.rmSync(tmp, { recursive: true, force: true });
-  }
+  });
 });
 
 test("chromiumHeadlessShellFor resolves the matching revision's headless shell on macOS and Linux, or undefined when absent", () => {

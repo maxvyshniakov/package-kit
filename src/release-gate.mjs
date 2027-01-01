@@ -530,6 +530,7 @@ export async function runReleaseGate(config, args = [], deps = {}) {
     kitVersion = KIT_VERSION,
     loadavg = () => os.loadavg(),
     cpus = () => os.availableParallelism?.() ?? os.cpus().length,
+    spawn: start = spawn,
     stdout = process.stdout,
     stderr = process.stderr,
   } = deps;
@@ -670,17 +671,25 @@ export async function runReleaseGate(config, args = [], deps = {}) {
           lastStepOutput += text;
           if (lastStepOutput.length > STEP_OUTPUT_CAP) lastStepOutput = lastStepOutput.slice(-STEP_OUTPUT_CAP);
         };
+        // Once: a child that did not start emits "error" and then "close".
+        let ended = false;
+        const end = code => {
+          if (ended) return;
+          ended = true;
+          signals.track(undefined);
+          resolve(code);
+        };
         const notStarted = error => {
           const line = `${file}: ${error.message}\n`;
           appendOutput(line);
           say(line, stderr);
-          resolve(127);
+          end(127);
         };
         // spawn() reports some codes (ENOENT, EACCES) as an "error" event and
         // throws the others (ENOEXEC, ENOTDIR, E2BIG).
         let child;
         try {
-          child = spawn(file, stepArgs, { cwd: worktree, env: { ...stepEnv, ...extraEnv }, stdio: ["ignore", "pipe", "pipe"] });
+          child = start(file, stepArgs, { cwd: worktree, env: { ...stepEnv, ...extraEnv }, stdio: ["ignore", "pipe", "pipe"] });
         } catch (error) {
           return notStarted(error);
         }
@@ -689,10 +698,7 @@ export async function runReleaseGate(config, args = [], deps = {}) {
         child.stdout?.on("data", chunk => { appendOutput(chunk); say(chunk); });
         child.stderr?.on("data", chunk => { appendOutput(chunk); say(chunk, stderr); });
         child.on("error", notStarted);
-        child.on("close", (code, signal) => {
-          signals.track(undefined);
-          resolve(code ?? 128 + os.constants.signals[signal]);
-        });
+        child.on("close", (code, signal) => end(code ?? 128 + os.constants.signals[signal]));
       });
 
       say(`release-gate: ${short} (${options.ref}) in ${worktree}, package-kit ${kitVersion}, log ${logFile}\n`);
