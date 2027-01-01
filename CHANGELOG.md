@@ -21,6 +21,7 @@ Versions and release rules: [README.md](README.md#versioning).
 - `update-package-kit.yml`: the pull request for a major version bump says the bump needs a review, instead of claiming that a direct push was rejected.
 - `publish`: `runPublish` started from a Git hook drops the hook's `GIT_DIR`, `GIT_WORK_TREE` and related variables, as `runPrerelease` does, so `git`, packing and the uploads work on the published repository.
 - `publish`: `runPublish` requests the `publish.notify` workflows through the `fetch` its caller passes, instead of the global one.
+- `packed-consumer` and `size`: `"exports": "./index.mjs"`, or a conditions object without subpaths, is the package's root export. A string was read character by character, and `size` found no `"."` export.
 
 ## 2.4.0 - 2026-12-30
 

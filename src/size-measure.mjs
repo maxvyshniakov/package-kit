@@ -9,7 +9,7 @@ import path from "node:path";
 import zlib from "node:zlib";
 
 import { isOwnModule, moduleOwner, normalizeModule } from "./module-owner.mjs";
-import { runtimeTarget } from "./packed-consumer.mjs";
+import { exportsBySubpath, runtimeTarget } from "./packed-consumer.mjs";
 
 const RELATIVE_SPECIFIER = /(?:\bfrom\s*|\bimport\s*\(\s*|\bimport\s*)(["'])(\.\.?(?:\/[^"'\n]*)?)\1/g;
 const CSS_IMPORT = /@import\s+(?:url\(\s*)?(?:(["'])([^"'\n]+)\1|([^"'\s);]+))/g;
@@ -52,7 +52,7 @@ export function reachableFiles(entry, root) {
 
 /** Raw and gzipped bytes of every ./dist/ export with all it reaches: a report, never a gate. */
 export function measureExports(pkg) {
-  return Object.fromEntries(Object.entries(pkg.manifest.exports ?? {}).flatMap(([subpath, value]) => {
+  return Object.fromEntries(Object.entries(exportsBySubpath(pkg.manifest)).flatMap(([subpath, value]) => {
     const target = runtimeTarget(value);
     if (!target?.startsWith("./dist/") || target.includes("*") || !/\.(?:[mc]?js|css)$/.test(target)) return [];
     const { files } = reachableFiles(path.join(pkg.dir, target), pkg.dir);
@@ -172,7 +172,7 @@ export function measureBundles(pkg, { root, bundles, externals = [], tmp = os.tm
     if (fs.existsSync(modules)) fs.symlinkSync(fs.realpathSync(modules), path.join(workDir, "node_modules"));
     return Object.fromEntries(Object.entries(bundles).map(([name, spec]) => {
       const subpath = spec.entry ?? ".";
-      const target = runtimeTarget(pkg.manifest.exports?.[subpath]);
+      const target = runtimeTarget(exportsBySubpath(pkg.manifest)[subpath]);
       if (!target) throw new Error(`size.bundles.${name}: ${pkg.name} has no "${subpath}" export`);
       const entryFile = path.resolve(packageDir, target);
       if (!fs.existsSync(entryFile)) throw new Error(`size.bundles.${name}: ${target} is not built; run the build first`);

@@ -26,6 +26,24 @@ test("export targets and entrypoints come from the manifest's exports", () => {
   assert.deepEqual(entrySpecifiers(manifest), ["@maxvyshniakov/example", "@maxvyshniakov/example/multiline"]);
 });
 
+test("exports without subpaths, a string or a conditions object, is the root export", () => {
+  for (const exports of ["./dist/index.js", { types: "./dist/index.d.ts", import: "./dist/index.js" }]) {
+    const root = { name: manifest.name, version: "1.0.0", exports };
+    assert.deepEqual(entrySpecifiers(root), ["@maxvyshniakov/example"]);
+    const files = new Set(["dist/index.d.ts", "dist/index.js", "package.json"]);
+    assert.deepEqual(tarballIssues({ manifest: root, packedManifest: root, files }), []);
+    files.delete("dist/index.js");
+    assert.deepEqual(tarballIssues({ manifest: root, packedManifest: root, files }),
+      ['@maxvyshniakov/example export "." points at ./dist/index.js, which is not in the tarball']);
+    const repository = tempRepository({ "package.json": root });
+    try {
+      assert.throws(() => packedArchives(releasedPackages(repository.root), { tarballDir: repository.root }), /has no dist; run `bun run build` first/);
+    } finally {
+      repository.cleanup();
+    }
+  }
+});
+
 test("a tarball that misses an export target, ships tests or keeps workspace ranges fails", () => {
   const files = new Set(["dist/index.d.ts", "dist/index.js", "dist/multiline.d.ts", "dist/multiline.js", "dist/styles.css", "package.json"]);
   const packedManifest = { name: manifest.name, peerDependencies: { react: "^19.0.0" } };

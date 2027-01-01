@@ -44,9 +44,16 @@ export function runtimeTarget(value) {
   return value?.import ?? value?.default ?? null;
 }
 
+/** A manifest's exports by subpath. A string, an array or a conditions object without subpaths is the root export. */
+export function exportsBySubpath({ exports = {} }) {
+  if (!exports) return {};
+  const subpaths = typeof exports === "object" && !Array.isArray(exports) && Object.keys(exports).every(key => key.startsWith("."));
+  return subpaths ? exports : { ".": exports };
+}
+
 /** The bare specifiers of a manifest's JavaScript entrypoints. */
 export function entrySpecifiers(manifest) {
-  return Object.entries(manifest.exports ?? {}).flatMap(([subpath, value]) => {
+  return Object.entries(exportsBySubpath(manifest)).flatMap(([subpath, value]) => {
     const target = runtimeTarget(value);
     if (!target || /\.(css|json)$/.test(target) || subpath.includes("*")) return [];
     return [subpath === "." ? manifest.name : `${manifest.name}/${subpath.slice(2)}`];
@@ -56,7 +63,7 @@ export function entrySpecifiers(manifest) {
 /** Problems with a packed tarball's listing and manifest. */
 export function tarballIssues({ manifest, packedManifest, files }) {
   const issues = [];
-  for (const [subpath, value] of Object.entries(manifest.exports ?? {})) {
+  for (const [subpath, value] of Object.entries(exportsBySubpath(manifest))) {
     for (const target of exportTargets(value)) {
       if (!target.includes("*") && !files.has(target.replace(/^\.\//, ""))) {
         issues.push(`${manifest.name} export "${subpath}" points at ${target}, which is not in the tarball`);
@@ -209,7 +216,7 @@ export function packedArchives(released, { tarballDir, tarballs, env = process.e
   }
   const run = runnerFor(env);
   return released.map(pkg => {
-    const distTargets = Object.values(pkg.manifest.exports ?? {}).flatMap(exportTargets).filter(target => target.startsWith("./dist/"));
+    const distTargets = Object.values(exportsBySubpath(pkg.manifest)).flatMap(exportTargets).filter(target => target.startsWith("./dist/"));
     if (distTargets.length && !fs.existsSync(path.join(pkg.dir, "dist"))) throw new Error(`${pkg.name} has no dist; run \`bun run build\` first.`);
     const packed = run("bun", ["pm", "pack", "--ignore-scripts", "--quiet", "--destination", tarballDir], { cwd: pkg.dir });
     if (packed.status !== 0) throw new Error(`bun pm pack failed for ${pkg.name}:\n${packed.stderr}`);

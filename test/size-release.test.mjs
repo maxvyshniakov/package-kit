@@ -423,3 +423,11 @@ test("the exports report follows imports and ignores text that only looks like o
   const { entries } = measure(root, { bundles: { full: { allowedPackages: ["tiny"] } } });
   assert.equal(entries["."].files, 4, "index, shared, button and its lazy chunk");
 });
+
+test("a string exports is measured as the root export", t => {
+  const { root, cleanup } = tempRepository(builtFiles({ "package.json": { ...manifest, exports: "./dist/index.js" } }));
+  t.after(cleanup);
+  const { consumers, entries } = measure(root, { bundles: { full: { allowedPackages: ["tiny"] } } });
+  assert.deepEqual(Object.keys(entries), ["."]);
+  assert.ok(Object.hasOwn(consumers.full.modules, path.join(root, "dist/button.js")));
+});
