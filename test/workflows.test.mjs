@@ -9,7 +9,7 @@ import { KIT_VERSION, kitReferences } from "../src/check.mjs";
 import { NPM_FLOOR, NPM_RELEASE_WORKFLOW } from "../src/publish.mjs";
 import { compareVersions } from "../src/semver.mjs";
 import { BUN_VERSION } from "../src/token.mjs";
-import { isolatedGitEnv, kitRoot } from "./fixtures.mjs";
+import { isolatedGitEnv, kitRoot, rootPackageFiles, tempRepository } from "./fixtures.mjs";
 
 const workflowsDir = path.join(kitRoot, ".github/workflows");
 const read = file => fs.readFileSync(file, "utf8");
@@ -417,6 +417,82 @@ test("update-package-kit.yml enforces concurrency, persist-credentials: false, d
   assert.match(text, /Changelog: none \(tooling update\)/);
   assert.match(text, /run: bun run verify/);
   assert.match(text, /gh pr create/);
+});
+
+/** update-package-kit.yml's steps, and `runStep`, which runs one as Actions does, in a fixture consumer. */
+function updateWorkflowConsumer(files) {
+  const file = path.join(workflowsDir, "update-package-kit.yml");
+  const parsed = spawnSync("bun", ["-e", `console.log(JSON.stringify(Bun.YAML.parse(await Bun.file(${JSON.stringify(file)}).text())));`], { encoding: "utf8" });
+  assert.equal(parsed.status, 0, parsed.stderr);
+  const { steps } = JSON.parse(parsed.stdout).jobs.update;
+  const repository = tempRepository({ ".gitignore": "node_modules\n", ...rootPackageFiles(files) }, { git: true });
+  const bin = path.join(repository.root, "node_modules/.bin");
+  fs.mkdirSync(bin, { recursive: true });
+  fs.symlinkSync(path.join(kitRoot, "bin/package-kit.mjs"), path.join(bin, "package-kit"));
+  const output = path.join(bin, "github-output");
+  const runStep = (step, env = {}) => spawnSync("bash", ["-e", "-c", step.run], {
+    cwd: repository.root, encoding: "utf8", env: { ...repository.env, GITHUB_OUTPUT: output, TARGET_VERSION: "9.9.9", HAS_WORKFLOW_TOKEN: "false", ...env },
+  });
+  const installed = steps.findIndex(step => step.run === "bun install");
+  const commit = steps.findIndex(step => step.id === "diff");
+  assert.ok(installed > 0 && commit > installed, "dependencies are installed before the update is committed");
+  return { ...repository, steps, runStep, syncAndCommit: () => {
+    for (const step of steps.slice(installed + 1, commit + 1)) {
+      const result = runStep(step);
+      assert.equal(result.status, 0, `${step.name}: ${result.stdout}${result.stderr}`);
+    }
+  } };
+}
+
+test("update-package-kit.yml commits scripts/run-leased.mjs synced to the new template, only where a consumer has one", () => {
+  const stale = updateWorkflowConsumer({ "scripts/run-leased.mjs": "// an older wrapper\n", "scripts/own.mjs": "// own\n" });
+  try {
+    fs.writeFileSync(path.join(stale.root, "scripts/own.mjs"), "// changed by an install script\n");
+    const before = stale.git("rev-parse", "HEAD");
+    stale.syncAndCommit();
+    assert.equal(stale.git("diff", "--name-only", before, "HEAD"), "scripts/run-leased.mjs");
+    assert.equal(stale.git("show", "HEAD:scripts/run-leased.mjs"), read(path.join(kitRoot, "templates/run-leased.mjs")).trim());
+  } finally {
+    stale.cleanup();
+  }
+  const without = updateWorkflowConsumer({});
+  try {
+    without.syncAndCommit();
+    assert.equal(fs.existsSync(path.join(without.root, "scripts/run-leased.mjs")), false);
+    assert.equal(without.git("log", "-1", "--format=%s"), "fixture");
+  } finally {
+    without.cleanup();
+  }
+});
+
+test("update-package-kit.yml opens a pull request when syncing a managed file failed, even if verify passed", () => {
+  const consumer = updateWorkflowConsumer({});
+  try {
+    const push = consumer.steps.at(-1);
+    const syncs = consumer.steps.filter(step => step["continue-on-error"] && step.id !== "verify").map(step => step.id);
+    assert.ok(syncs.includes("migrate"), `steps that may fail: ${syncs}`);
+    const bin = path.join(consumer.root, "node_modules/.bin");
+    const log = path.join(bin, "log");
+    for (const tool of ["git", "gh"]) fs.writeFileSync(path.join(bin, tool), `#!/bin/sh\necho "${tool} $*" >> "${log}"\n`, { mode: 0o755 });
+    const ran = failed => {
+      fs.writeFileSync(log, "");
+      const env = Object.fromEntries(Object.entries(push.env).map(([name, value]) => {
+        const id = /steps\.(\w+)\.outcome/.exec(value)?.[1];
+        return [name, id ? (id === failed ? "failure" : "success") : name === "TARGET_BRANCH" ? "dev" : "x"];
+      }));
+      const result = consumer.runStep(push, { ...env, PATH: `${bin}${path.delimiter}${process.env.PATH}` });
+      assert.equal(result.status, 0, result.stderr);
+      return read(log);
+    };
+    assert.match(ran(undefined), /push --no-verify origin HEAD:refs\/heads\/dev\n$/);
+    for (const id of syncs) {
+      const commands = ran(id);
+      assert.doesNotMatch(commands, /refs\/heads\/dev\n/, id);
+      assert.match(commands, /gh pr create .*syncing the files package-kit manages failed/s, id);
+    }
+  } finally {
+    consumer.cleanup();
+  }
 });
 
 // release.yml's callers grant contents: write and packages: write. A new scope

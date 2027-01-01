@@ -1,9 +1,10 @@
 # Reusable: updates @maxvyshniakov/package-kit in a consumer repository to a
 # newly released version, updates maxvyshniakov/package-kit workflow/action
-# pins, installs dependencies, syncs package-kit-managed hooks when present,
-# commits the exact update files with a Changelog: none trailer, runs
-# `bun run verify`, and pushes directly to the target branch if green or opens
-# a pull request if verification or push fails.
+# pins, installs dependencies, syncs package-kit-managed hooks and
+# scripts/run-leased.mjs when present, commits the exact update files with a
+# Changelog: none trailer, runs `bun run verify`, and pushes directly to the
+# target branch if green or opens a pull request if verification, a sync or the
+# push fails.
 #
 #   on:
 #     repository_dispatch:
@@ -144,6 +145,14 @@ jobs:
           if [ -d .githooks ] && grep -rq "Managed by @maxvyshniakov/package-kit" .githooks && [ -x node_modules/.bin/package-kit ]; then
             node_modules/.bin/package-kit hooks sync
           fi
+      # A new templates/run-leased.mjs fails `migrate --check` and release-gate until the copy follows it.
+      - name: Sync scripts/run-leased.mjs
+        id: migrate
+        continue-on-error: true
+        run: |
+          if [ -f scripts/run-leased.mjs ] && [ -f package-kit.config.mjs ] && [ -x node_modules/.bin/package-kit ]; then
+            node_modules/.bin/package-kit migrate --sync
+          fi
       - name: Commit exact update files before verify
         id: diff
         env:
@@ -151,7 +160,7 @@ jobs:
           HAS_WORKFLOW_TOKEN: ${{ secrets.token != '' }}
         run: |
           paths=()
-          for p in package.json bun.lock .github/workflows .githooks; do
+          for p in package.json bun.lock .github/workflows .githooks scripts/run-leased.mjs; do
             [ -e "$p" ] && paths+=("$p")
           done
           git add -- "${paths[@]}"
@@ -179,6 +188,7 @@ jobs:
           TARGET_BRANCH: ${{ inputs.branch }}
           VERIFY_OUTCOME: ${{ steps.verify.outcome }}
           HOOKS_OUTCOME: ${{ steps.hooks.outcome }}
+          MIGRATE_OUTCOME: ${{ steps.migrate.outcome }}
           MAJOR_BUMP: ${{ steps.bump.outputs.major_bump }}
           PUSH_TOKEN: ${{ secrets.token || github.token }}
           GH_TOKEN: ${{ secrets.token || github.token }}
@@ -186,7 +196,7 @@ jobs:
         run: |
           AUTH_HEADER="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$PUSH_TOKEN" | base64 | tr -d '\n')"
           PUSHED=false
-          if [ "$VERIFY_OUTCOME" = "success" ] && [ "$HOOKS_OUTCOME" = "success" ] && [ "$MAJOR_BUMP" != "true" ]; then
+          if [ "$VERIFY_OUTCOME" = "success" ] && [ "$HOOKS_OUTCOME" = "success" ] && [ "$MIGRATE_OUTCOME" = "success" ] && [ "$MAJOR_BUMP" != "true" ]; then
             if git -c "http.https://github.com/.extraheader=$AUTH_HEADER" push --no-verify origin "HEAD:refs/heads/$TARGET_BRANCH"; then
               PUSHED=true
             else
@@ -200,6 +210,10 @@ jobs:
             git -c "http.https://github.com/.extraheader=$AUTH_HEADER" push --no-verify origin "HEAD:refs/heads/$PR_BRANCH"
             REASON="\`bun run verify\` failed on the runner"
             [ "$VERIFY_OUTCOME" = "success" ] && REASON="direct push to \`$TARGET_BRANCH\` was rejected after verify passed"
+            if [ "$HOOKS_OUTCOME" != "success" ] || [ "$MIGRATE_OUTCOME" != "success" ]; then
+              SYNC_FAILED="syncing the files package-kit manages failed"
+              [ "$VERIFY_OUTCOME" = "success" ] && REASON="$SYNC_FAILED" || REASON="$REASON and $SYNC_FAILED"
+            fi
             gh pr create \
               --base "$TARGET_BRANCH" \
               --head "$PR_BRANCH" \
