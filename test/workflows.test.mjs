@@ -441,6 +441,19 @@ function updateWorkflowConsumer(files) {
       const result = runStep(step);
       assert.equal(result.status, 0, `${step.name}: ${result.stdout}${result.stderr}`);
     }
+  }, /** The git and gh commands the last step runs after every step succeeded, but for `env`; REJECT_PUSH=1 refuses the direct push. */
+  pushCommands: (env = {}) => {
+    const push = steps.at(-1);
+    const log = path.join(bin, "log");
+    fs.writeFileSync(log, "");
+    for (const tool of ["git", "gh"]) {
+      fs.writeFileSync(path.join(bin, tool), `#!/bin/sh\necho "${tool} $*" >> "${log}"\ncase "$*" in *refs/heads/dev) exit \${REJECT_PUSH:-0};; esac\n`, { mode: 0o755 });
+    }
+    const succeeded = Object.fromEntries(Object.entries(push.env).map(([name, value]) =>
+      [name, /steps\.\w+\.outcome/.test(value) ? "success" : name === "TARGET_BRANCH" ? "dev" : name === "TARGET_VERSION" ? "9.9.9" : "x"]));
+    const result = runStep(push, { ...succeeded, MAJOR_BUMP: "false", ...env, PATH: `${bin}${path.delimiter}${process.env.PATH}` });
+    assert.equal(result.status, 0, result.stderr);
+    return read(log);
   } };
 }
 
@@ -468,28 +481,32 @@ test("update-package-kit.yml commits scripts/run-leased.mjs synced to the new te
 test("update-package-kit.yml opens a pull request when syncing a managed file failed, even if verify passed", () => {
   const consumer = updateWorkflowConsumer({});
   try {
-    const push = consumer.steps.at(-1);
     const syncs = consumer.steps.filter(step => step["continue-on-error"] && step.id !== "verify").map(step => step.id);
     assert.ok(syncs.includes("migrate"), `steps that may fail: ${syncs}`);
-    const bin = path.join(consumer.root, "node_modules/.bin");
-    const log = path.join(bin, "log");
-    for (const tool of ["git", "gh"]) fs.writeFileSync(path.join(bin, tool), `#!/bin/sh\necho "${tool} $*" >> "${log}"\n`, { mode: 0o755 });
-    const ran = failed => {
-      fs.writeFileSync(log, "");
-      const env = Object.fromEntries(Object.entries(push.env).map(([name, value]) => {
-        const id = /steps\.(\w+)\.outcome/.exec(value)?.[1];
-        return [name, id ? (id === failed ? "failure" : "success") : name === "TARGET_BRANCH" ? "dev" : "x"];
-      }));
-      const result = consumer.runStep(push, { ...env, PATH: `${bin}${path.delimiter}${process.env.PATH}` });
-      assert.equal(result.status, 0, result.stderr);
-      return read(log);
-    };
-    assert.match(ran(undefined), /push --no-verify origin HEAD:refs\/heads\/dev\n$/);
+    assert.match(consumer.pushCommands(), /push --no-verify origin HEAD:refs\/heads\/dev\n$/);
     for (const id of syncs) {
-      const commands = ran(id);
+      const [outcome] = Object.entries(consumer.steps.at(-1).env).find(([, value]) => value.includes(`steps.${id}.outcome`));
+      const commands = consumer.pushCommands({ [outcome]: "failure" });
       assert.doesNotMatch(commands, /refs\/heads\/dev\n/, id);
       assert.match(commands, /gh pr create .*syncing the files package-kit manages failed/s, id);
     }
+  } finally {
+    consumer.cleanup();
+  }
+});
+
+test("update-package-kit.yml's pull request says why it was opened: a major bump, a failure or a rejected push", () => {
+  const consumer = updateWorkflowConsumer({});
+  try {
+    const reason = env => /Opened as a PR because (.*)\.\n$/.exec(consumer.pushCommands(env))?.[1];
+    const major = "the major version bump to `v9.9.9` needs a review";
+    const rejected = "direct push to `dev` was rejected after verify passed";
+    assert.equal(reason({ MAJOR_BUMP: "true" }), major);
+    assert.doesNotMatch(consumer.pushCommands({ MAJOR_BUMP: "true" }), /refs\/heads\/dev\n/, "a major bump is never pushed directly");
+    assert.equal(reason({ MAJOR_BUMP: "true", VERIFY_OUTCOME: "failure" }), `\`bun run verify\` failed on the runner and ${major}`);
+    assert.equal(reason({ MAJOR_BUMP: "true", MIGRATE_OUTCOME: "failure" }), `syncing the files package-kit manages failed and ${major}`);
+    assert.equal(reason({ VERIFY_OUTCOME: "failure", HOOKS_OUTCOME: "failure" }), "`bun run verify` failed on the runner and syncing the files package-kit manages failed");
+    assert.equal(reason({ REJECT_PUSH: "1" }), rejected);
   } finally {
     consumer.cleanup();
   }

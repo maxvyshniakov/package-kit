@@ -18,6 +18,7 @@ Versions and release rules: [README.md](README.md#versioning).
 - `publish`: a caller that passes its own environment to `runPublish` or `runPrerelease` gets its `GITHUB_TOKEN`, `PATH` and the rest of it used for the token lookup (`gh` included), the npm version check, `git`, packing, the packed-consumer check and `bun publish`, instead of the publishing process's own. A token from `gh` also reaches packing and the packed-consumer check's `bun install`.
 - `packed-consumer`: `runPackedConsumer`, `packedArchives` and `inspectTarball` take an `env` for the commands they run, `process.env` by default.
 - `update-package-kit.yml`: a repository with a `scripts/run-leased.mjs` gets it synced to the new version's template (`package-kit migrate --sync`) and committed with the update, so `migrate --check` and `release-gate` do not fail on the old copy. When syncing it or the managed hooks fails, the fallback pull request says so.
+- `update-package-kit.yml`: the pull request for a major version bump says the bump needs a review, instead of claiming that a direct push was rejected.
 
 ## 2.4.0 - 2026-12-30
 
