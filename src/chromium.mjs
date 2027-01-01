@@ -183,6 +183,8 @@ function shortTmpDir(platform = process.platform) {
   return dir;
 }
 
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+
 async function probeCompositing(executable, { timeout = 30_000, platform = process.platform, extraArgs = [] } = {}) {
   const baseTmp = shortTmpDir(platform);
   const profile = fs.mkdtempSync(path.join(baseTmp, "package-kit-chromium-"));
@@ -201,58 +203,82 @@ async function probeCompositing(executable, { timeout = 30_000, platform = proce
   const deadline = Date.now() + timeout;
   let child;
   let exited;
+  let settled;
   let startError;
   let socket;
   let timer;
   try {
     // A browser that cannot start reports it as an "error" event (ENOENT,
     // EACCES) or as a throw (ENOTDIR), depending on the code.
-    child = spawn(executable, args, { stdio: ["ignore", "ignore", "pipe"], env: spawnEnv });
+    try {
+      child = spawn(executable, args, { stdio: ["ignore", "ignore", "pipe"], env: spawnEnv });
+    } catch (error) {
+      throw new Error(`Chromium did not start: ${error.message}`, { cause: error });
+    }
+    const closed = new Promise(resolve => { child.on("close", resolve); });
     exited = new Promise(resolve => {
-      child.on("close", resolve);
+      child.on("exit", resolve);
       child.on("error", error => {
         if (child.pid !== undefined) return;
         startError = error;
         resolve();
       });
     });
+    // The rest of stderr arrives by "close", which a surviving child of the
+    // browser can hold back: wait for it, but not for long.
+    settled = exited.then(() => Promise.race([closed, sleep(1000)]));
+    const hasExited = () => child.exitCode !== null || child.signalCode !== null;
+    const exitError = async () => {
+      await settled;
+      return new Error(`Chromium exited ${child.exitCode ?? child.signalCode}: ${stderr.trim()}`);
+    };
     // No pipe when the process is out of file descriptors (EMFILE).
     child.stderr?.on("data", chunk => { stderr = (stderr + chunk).slice(-4000); });
     let port;
     while (!port) {
       if (startError) throw new Error(`Chromium did not start: ${startError.message}`, { cause: startError });
-      if (child.exitCode !== null || child.signalCode !== null) {
-        await exited;
-        throw new Error(`Chromium exited ${child.exitCode ?? child.signalCode}: ${stderr.trim()}`);
-      }
+      if (hasExited()) throw await exitError();
       if (Date.now() > deadline) throw new Error(`Chromium did not open DevTools within ${timeout / 1000}s: ${stderr.trim()}`);
       const file = path.join(profile, "DevToolsActivePort");
       if (fs.existsSync(file)) port = fs.readFileSync(file, "utf8").split("\n")[0].trim();
-      if (!port) await new Promise(resolve => setTimeout(resolve, 100));
+      if (!port) await sleep(100);
     }
-    const version = await (await fetch(`http://127.0.0.1:${port}/json/version`)).json();
-    socket = new WebSocket(version.webSocketDebuggerUrl);
-    await new Promise((resolve, reject) => {
-      socket.addEventListener("open", resolve);
-      socket.addEventListener("error", () => reject(new Error("DevTools connection failed")));
-    });
-    const reply = new Promise((resolve, reject) => {
-      socket.addEventListener("message", event => {
-        const message = JSON.parse(event.data);
-        if (message.id === 1) message.error ? reject(new Error(message.error.message)) : resolve(message.result);
+    const query = async () => {
+      const version = await (await fetch(`http://127.0.0.1:${port}/json/version`)).json();
+      socket = new WebSocket(version.webSocketDebuggerUrl);
+      return await new Promise((resolve, reject) => {
+        socket.addEventListener("open", () => socket.send(JSON.stringify({ id: 1, method: "SystemInfo.getInfo" })));
+        socket.addEventListener("message", event => {
+          const message = JSON.parse(event.data);
+          if (message.id === 1) message.error ? reject(new Error(message.error.message)) : resolve(message.result);
+        });
+        // A dropped connection fires "error" first, a clean close only "close".
+        const lost = () => reject(new Error("DevTools connection closed before SystemInfo.getInfo answered"));
+        socket.addEventListener("error", lost);
+        socket.addEventListener("close", lost);
       });
+    };
+    const timedOut = new Promise((_, reject) => {
       timer = setTimeout(() => reject(new Error("SystemInfo.getInfo timed out")), Math.max(1000, deadline - Date.now()));
     });
-    socket.send(JSON.stringify({ id: 1, method: "SystemInfo.getInfo" }));
-    return (await reply).gpu.featureStatus;
+    try {
+      const info = await Promise.race([query(), timedOut, exited.then(async () => { throw await exitError(); })]);
+      return info.gpu.featureStatus;
+    } catch (error) {
+      // A dying browser drops its connection just before its exit is seen; the
+      // exit and its stderr say more (and decide the --no-sandbox retry).
+      if (!hasExited()) await Promise.race([exited, sleep(500)]);
+      throw hasExited() ? await exitError() : error;
+    }
   } finally {
     clearTimeout(timer);
     socket?.close();
     if (child) {
       child.kill("SIGTERM");
       const killer = setTimeout(() => child.kill("SIGKILL"), 5000);
-      await exited;
+      await settled;
       clearTimeout(killer);
+      child.stderr?.destroy();
     }
     fs.rmSync(profile, { recursive: true, force: true });
   }

@@ -165,6 +165,28 @@ test("compositingStatus fails fast on signal death without retrying --no-sandbox
   }
 });
 
+test("compositingStatus reports a DevTools connection or a Chromium lost before the answer, not a timeout", { concurrency: true }, async t => {
+  const answer = /socket\.on\("data", \(\) => \{[\s\S]*?\n {2}\}\);/;
+  assert.match(fakeChromiumScript, answer);
+  const die = 'process.stderr.write("GPU process crashed\\n", () => process.exit(3));';
+  await Promise.all([
+    ["connection dropped, Chromium alive", "socket.destroy();", /DevTools connection closed/],
+    ["connection closed cleanly, Chromium alive", "socket.end(Buffer.from([0x88, 0]));", /DevTools connection closed/],
+    ["Chromium exits", die, /Chromium exited 3: GPU process crashed/],
+    // A process the browser started can hold its connection and stderr open.
+    ["Chromium exits, a child of its keeps the connection", `require("node:child_process").spawn("sleep", ["6"], { stdio: ["ignore", "ignore", "inherit", socket], detached: true }).unref(); ${die}`, /Chromium exited 3: GPU process crashed/],
+  ].map(([name, onRequest, expected]) => t.test(name, async () => {
+    const dir = tempRepository({ "fake-chrome": fakeChromiumScript.replace(answer, () => `socket.once("data", () => { ${onRequest} });`) });
+    const exe = path.join(dir.root, "fake-chrome");
+    fs.chmodSync(exe, 0o755);
+    try {
+      await assert.rejects(compositingStatus(exe, { platform: "darwin", timeout: 4000, extraArgs: ["--no-sandbox"] }), expected);
+    } finally {
+      dir.cleanup();
+    }
+  })));
+});
+
 test("compositingStatus starts Chromium with a mock keychain on macOS only", async () => {
   // Without these the probe's Chromium opens "Chromium Safe Storage" in the
   // login keychain, and macOS asks for the password in the middle of a gate.
@@ -193,12 +215,16 @@ test("compositingStatus rejects and removes its profile when Chromium cannot be 
   process.env.TMPDIR = tmp;
   try {
     for (const [executable, code] of [
-      [path.join(tmp, "missing"), /ENOENT/],
-      [notExecutable, /EACCES/],
+      [path.join(tmp, "missing"), "ENOENT"],
+      [notExecutable, "EACCES"],
       // spawn() throws this one instead of emitting "error".
-      [path.join(notExecutable, "chrome"), /ENOTDIR/],
+      [path.join(notExecutable, "chrome"), "ENOTDIR"],
     ]) {
-      await assert.rejects(compositingStatus(executable, { timeout: 1000 }), code);
+      await assert.rejects(compositingStatus(executable, { timeout: 1000 }), error => {
+        assert.match(error.message, new RegExp(`^Chromium did not start: .*${code}`));
+        assert.equal(error.cause?.code, code);
+        return true;
+      });
       assert.deepEqual(fs.readdirSync(tmp), ["not-executable"], `${code} left a profile behind`);
     }
   } finally {
