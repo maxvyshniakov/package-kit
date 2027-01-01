@@ -82,10 +82,18 @@ function bare(code, { start, end }) {
   }
 }
 
-/** An expression as a comparable key: `a?.b!.c` and `a.b.c` name the same thing. */
-function keyOf({ code, source }, span) {
+/** An expression as a comparable key: `a?.b!.c` and `a.b.c` name the same thing. Strings and regexes stay as spelled. */
+function keyOf({ code, source, verbatim }, span) {
   const { start, end } = bare(code, span);
-  return source.slice(start, end).replace(/\s+/g, "").replace(/\?\./g, ".").replace(/!(?=[.)\]])/g, "");
+  const plain = (from, to) => source.slice(from, to).replace(/\s+/g, "").replace(/\?\./g, ".").replace(/!(?=[.)\]])/g, "");
+  let key = "", from = start;
+  for (const literal of verbatim) {
+    // One that began earlier is a template around this expression, or around the last literal.
+    if (literal.start < from || literal.end > end) continue;
+    key += plain(from, literal.start) + source.slice(literal.start, literal.end);
+    from = literal.end;
+  }
+  return key + plain(from, end);
 }
 
 /** Whether `from..to` declares or assigns a variable of `key`, a property of it, or (`contents`) what it holds. */
@@ -111,7 +119,8 @@ function analyze(masked) {
   if (!assertions.length) return null;
   const flow = readFlow(masked);
   const { code, blockOf, unconditional, exitsBetween } = flow;
-  const context = { ...flow, source: masked.noComments, literals: masked.literals, assertions };
+  const verbatim = [...masked.literals, ...masked.regexes].sort((a, b) => a.start - b.start);
+  const context = { ...flow, source: masked.noComments, literals: masked.literals, verbatim, assertions };
   const fails = [...code.matchAll(FAIL_CALL)].map(match => match.index);
 
   /** Whether an assertion of the block around `pos` stands in `span`. */

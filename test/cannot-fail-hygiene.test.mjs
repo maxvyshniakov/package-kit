@@ -514,6 +514,28 @@ test("conditional-assert tells null, undefined and falsy apart", () => judge(bra
   ],
 }));
 
+test("literals that differ only in spaces or punctuation are not the same key", () => {
+  judge(branches, {
+    flagged: [
+      'expect(r.kind).toBe("a b");\nif (r.kind === "ab") expect(r.id).toBe(1);',
+      "expect(r.kind).toBe(`a b`);\nif (r.kind === `ab`) expect(r.id).toBe(1);",
+      'if (r.kind !== "a b") throw new Error();\nif (r.kind === "ab") expect(r.id).toBe(1);',
+      'expect(rows["a b"]).toBeTruthy();\nif (rows["ab"]) expect(r.id).toBe(1);',
+      'expect(get("a?.b")).toBeTruthy();\nif (get("a.b")) expect(r.id).toBe(1);',
+      'expect(get("a!.b")).toBeTruthy();\nif (get("a.b")) expect(r.id).toBe(1);',
+      "expect(get(/a b/)).toBeTruthy();\nif (get(/ab/)) expect(r.id).toBe(1);",
+    ],
+    allowed: [
+      'expect(r.kind).toBe("a b");\nif (r.kind === "a b") expect(r.id).toBe(1);',
+      'expect(get( "a b", /c d/ )?.id).toBeTruthy();\nif (get("a b",/c d/)!.id) expect(r.id).toBe(1);',
+    ],
+  });
+  judge(loops, {
+    flagged: ['expect(get("a b").length).toBeGreaterThan(0);\nfor (const row of get("ab")) expect(row).toBe(1);'],
+    allowed: ['expect(text).toContain(" ");\nfor (const char of text) expect(char).toBe(1);'],
+  });
+});
+
 test("conditional-assert compares only values the source spells out", () => judge(branches, {
   flagged: [
     "expect(r.name).toBe(`${prefix}`);\nif (r.name) expect(r.id).toBe(1);",

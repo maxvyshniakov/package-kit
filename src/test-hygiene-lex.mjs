@@ -14,11 +14,12 @@ const TAG_CLOSE = /<\/\s*([\w$.:-]*)\s*>/y;
 const matchAt = (re, text, index) => { re.lastIndex = index; return re.exec(text); };
 
 /**
- * Return three same-length strings with exact line/column preservation, and the string literals' spans:
+ * Return three same-length strings with exact line/column preservation, and the spans of literals:
  * - `noComments`: comments replaced with spaces (strings, templates, regexes and JSX text intact).
  * - `codeOnly`: comments, JSX text AND string/template/regex literal contents replaced with spaces.
  * - `strings`: only string and template literals (JSX attributes included), delimiters kept; all else is spaces.
  * - `literals`: `{ start, end }` of every string and template literal, delimiters included.
+ * - `regexes`: the same of every regex literal, without its flags.
  *
  * Tracks JSX tags, attributes and text on a stack of modes. What looks like a tag but turns out to be a generic
  * or a cast (an unexpected character, no closing tag) is rewound and read as code. A quoted JS string stops at an
@@ -31,6 +32,7 @@ export function maskJs(text) {
   const codeOnly = [];
   const strings = [];
   const literals = [];
+  const regexes = [];
 
   // Modes: `js` (depth: its open braces), `template` (start), `tag` and `text` (name, start: the tag's `<`).
   const stack = [{ mode: "js", depth: 0 }];
@@ -70,7 +72,7 @@ export function maskJs(text) {
   const openTag = () => {
     const open = notTags.has(i) ? null : matchAt(TAG_OPEN, text, i);
     if (!open) return false;
-    stack.push({ mode: "tag", name: open[1] ?? "", start: i, literals: literals.length });
+    stack.push({ mode: "tag", name: open[1] ?? "", start: i, literals: literals.length, regexes: regexes.length });
     code(open[0].length);
     // `<List<Item> ...>`: type arguments.
     for (let depth = 0; i < n && (depth > 0 || (open[1] && text[i] === "<")); code()) {
@@ -84,6 +86,7 @@ export function maskJs(text) {
     notTags.add(frame.start);
     stack.length = stack.indexOf(frame);
     literals.length = frame.literals;
+    regexes.length = frame.regexes;
     i = frame.start;
     after(true);
   };
@@ -173,6 +176,7 @@ export function maskJs(text) {
 
     // Regex literal (never on JSX self-closing `/>` or when division follows an expression/postfix token).
     if (ch === "/" && next !== ">" && canStartRegex) {
+      const start = i;
       code();
       let inClass = false;
       while (i < n && text[i] !== "\n") {
@@ -183,6 +187,7 @@ export function maskJs(text) {
         else if (rc === "/" && !inClass) { code(); break; }
         otherText();
       }
+      regexes.push({ start, end: i });
       after(false);
       continue;
     }
@@ -235,7 +240,7 @@ export function maskJs(text) {
   }
   // A literal is recorded where it closes; a template's inner strings close before it.
   literals.sort((a, b) => a.start - b.start);
-  return { noComments: noComments.join(""), codeOnly: codeOnly.join(""), strings: strings.join(""), literals };
+  return { noComments: noComments.join(""), codeOnly: codeOnly.join(""), strings: strings.join(""), literals, regexes };
 }
 
 export function lineAt(text, offset) {
