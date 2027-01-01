@@ -7,6 +7,7 @@ Versions and release rules: [README.md](README.md#versioning).
 ### Added
 
 - `test-hygiene`: two opt-in rules (`testHygiene.rules`) for assertions a passing test may never have run. `unguarded-loop-assert` flags assertions in a loop over a collection that may be empty, without a check before or after the loop that it is not; `conditional-assert` flags assertions behind an `if` when another branch, or a missing `else`, asserts nothing. An `expect.assertions(n)` that always runs satisfies both. They are exported as `CANNOT_FAIL_RULES`, `CANNOT_FAIL_HINTS`, `unguardedLoopAssertFindings` and `conditionalAssertFindings`, apart from `EXTRA_RULES`; `scanExtraSource` runs them when its `rules` name them, and their counts go into `extraBaseline` when set (#46).
+- `test-hygiene --init` adds rules enabled after the baseline was written to the existing file (`baseline`, `extraBaseline` or `consumerBaseline`, the last with `--reason`) and leaves every other count alone. It refused with "exists; use --update", and `--update` recorded zero for them, so their counts had to be written by hand. The check and `--update` now name the rules the baseline has no counts for (#46).
 
 ### Fixed
 

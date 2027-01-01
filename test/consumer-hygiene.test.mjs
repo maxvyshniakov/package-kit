@@ -194,6 +194,28 @@ test("baselined consumer findings without a reason fail", t => {
   assert.match(result.err, /consumer-hygiene-baseline\.json gives no reason for package-override/);
 });
 
+test("--init adds a consumer rule to an existing baseline with a reason of its own", t => {
+  const repo = repository(t, {
+    "src/legacy.css": ".a { top: 0 !important; }\n",
+    "src/legacy.ts": "// eslint-disable-next-line no-console\nconsole.log(1);\n",
+    [BASELINE]: JSON.stringify({ version: 1, reasons: { "package-override": "Old skin." }, rules: { "package-override": { "src/legacy.css": 1 } } }),
+  });
+  const before = repo.baseline();
+  const unexplained = run(repo.root, ["--init"]);
+  assert.equal(unexplained.code, 1);
+  assert.match(unexplained.err, /--reason/);
+  assert.deepEqual(repo.baseline(), before);
+
+  const init = run(repo.root, ["--init", "--reason", "Predates the rule."]);
+  assert.equal(init.code, 0, init.err);
+  assert.deepEqual(repo.baseline(), {
+    version: 1,
+    reasons: { "package-override": "Old skin.", "eslint-disable-reason": "Predates the rule." },
+    rules: { "package-override": { "src/legacy.css": 1 }, "eslint-disable-reason": { "src/legacy.ts": 1 } },
+  });
+  assert.equal(run(repo.root).code, 0);
+});
+
 test("consumer rules are opt-in, add to explicit rules, and adopt beside an existing baseline", t => {
   const repo = repository(t, { "src/a.css": ".a { top: 0 !important; }\n" });
   assert.equal(run(repo.root, ["--init"], {}).code, 0);

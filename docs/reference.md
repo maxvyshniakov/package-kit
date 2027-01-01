@@ -164,7 +164,8 @@ with `PACKAGE_KIT_PERF_BUDGETS=enforce`, and the ordinary test command leaves th
 
 The counts live in a baseline (`test-hygiene-baseline.json`, plus an optional `extraBaseline` for the eight extra rules, `classname-split` to `conditional-assert`) and only shrink:
 
-- `package-kit test-hygiene --init` writes any missing configured baseline file(s) with today's counts; it never overwrites an existing baseline and exits 1 when all configured baselines already exist.
+- `package-kit test-hygiene --init` writes any missing configured baseline file(s) with today's counts, and adds rules that an existing baseline does not hold yet; it never changes the counts of a rule the baseline holds, and exits 1 when there is nothing to add.
+- **Enabling another rule later:** add it to `rules`, run `package-kit test-hygiene --init` and commit the baseline. Until then the check fails on the rule's findings and says that the baseline has no counts for it; `--update` does not add them.
 - The check fails when a file gains a finding or a new file has one, naming each line.
 - It fails when a count went down and the baseline still holds the old one: `--update` lowers it (and never raises, printing a message and skipping writes for any baseline that raises entries above the base commit). `--warn-lowered` prints lowered counts as a warning and exits 0 when no growth or raise occurred (still failing on any growth, raise, or unrun perf budget).
 - Compared with the baseline of the base commit, no entry may rise. The base commit is resolved from `--base <ref>` (or `--base=<ref>`), `PACKAGE_KIT_HYGIENE_BASE`, or `PACKAGE_KIT_BASE`—an explicit base that cannot be resolved fails loudly with exit code 1. Without an explicit base, it picks the closest merge-base ancestor among `origin/dev`, `origin/HEAD`, and `origin/main` (falling back to `HEAD~1` when already on that ref, or `HEAD`). An entry may move with its file: the entries of files that no longer exist can be given to new paths.
@@ -222,7 +223,7 @@ testHygiene: {
 ```
 
 Existing findings go into the baseline with a reason: `package-kit test-hygiene --init --reason "<why they stay>"`
-writes it under `reasons`, per rule, where it can be edited. A rule with entries and no reason fails. The counts
+writes it under `reasons`, for each rule it adds, where it can be edited. A rule with entries and no reason fails. The counts
 only shrink, as above. Set `publicHooks` and `consumerExclude` before `--init`, so the baseline holds real findings only.
 
 ### Adopting it

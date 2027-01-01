@@ -27,8 +27,8 @@
 // gain findings, a new file may not have any, and a count that dropped must be
 // lowered in the baseline (`--update`), so the counts only shrink. Compared
 // with the baseline committed at HEAD, no entry may rise. `--init` writes the
-// first baseline. Without a package-kit.config.mjs (a Python repository, say) the
-// defaults apply.
+// first baseline, and adds newly enabled rules to an existing one. Without a
+// package-kit.config.mjs (a Python repository, say) the defaults apply.
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -818,6 +818,7 @@ function committedBaseline(root, file, commit) {
 
 /** `reasons` (consumer rules only) says, per rule, why its entries are allowed. */
 const writeBaseline = (file, rules, reasons) => fs.writeFileSync(file, `${JSON.stringify({ version: 1, reasons, rules }, null, 2)}\n`);
+const readBaseline = file => (fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8")) : null);
 const hasEntries = files => Object.keys(files ?? {}).length > 0;
 const hasReason = reason => typeof reason === "string" && reason.trim() !== "";
 
@@ -872,25 +873,29 @@ export function runTestHygiene({ root, config = {}, args = [], env = process.env
   const scannedFiles = `${scanned} ${consumer.length ? "files" : "test files"}`;
 
   if (parsed.init) {
-    const missing = groups.filter(group => !fs.existsSync(path.join(root, group.name)));
-    if (!missing.length) {
+    // A rule the baseline already holds keeps its counts: only --update moves them.
+    const pending = groups.map(group => {
+      const stored = readBaseline(path.join(root, group.name));
+      return { ...group, stored, added: group.rules.filter(rule => !Object.hasOwn(stored?.rules ?? {}, rule)) };
+    }).filter(({ stored, added }) => !stored || added.length);
+    if (!pending.length) {
       const names = groups.map(group => group.name).join(", ");
       printError(`test-hygiene: ${names} ${groups.length === 1 ? "exists" : "exist"}; use --update to lower it`);
       return 1;
     }
-    const unexplained = missing.find(group => group.reasoned && group.rules.some(rule => hasEntries(current[rule])));
+    const unexplained = pending.find(group => group.reasoned && group.added.some(rule => hasEntries(current[rule])));
     if (unexplained && !parsed.reason) {
       printError(`test-hygiene: ${unexplained.name} would allow existing findings; say why with --init --reason "<why they stay>"`);
       return 1;
     }
-    for (const group of missing) {
-      const groupCurrent = sliceObject(current, group.rules);
-      const reasons = group.reasoned
-        ? Object.fromEntries(group.rules.filter(rule => hasEntries(current[rule])).map(rule => [rule, parsed.reason]))
+    for (const { name, reasoned, stored, added } of pending) {
+      const addedCounts = sliceObject(current, added);
+      const reasons = reasoned
+        ? { ...stored?.reasons, ...Object.fromEntries(added.filter(rule => hasEntries(current[rule])).map(rule => [rule, parsed.reason])) }
         : undefined;
-      writeBaseline(path.join(root, group.name), groupCurrent, reasons);
-      const total = Object.values(groupCurrent).reduce((sum, map) => sum + Object.values(map).reduce((a, b) => a + b, 0), 0);
-      print(`test-hygiene: wrote ${group.name} with ${total} findings in ${scannedFiles}; they may only shrink`);
+      writeBaseline(path.join(root, name), { ...stored?.rules, ...addedCounts }, reasons);
+      const total = Object.values(addedCounts).reduce((sum, map) => sum + Object.values(map).reduce((a, b) => a + b, 0), 0);
+      print(`test-hygiene: ${stored ? `added ${added.join(", ")} to` : "wrote"} ${name} with ${total} findings in ${scannedFiles}; they may only shrink`);
     }
     return failed ? 1 : 0;
   }
@@ -907,12 +912,16 @@ export function runTestHygiene({ root, config = {}, args = [], env = process.env
   const allStale = [];
   for (const group of groups) {
     const baselineFile = path.join(root, group.name);
-    const stored = fs.existsSync(baselineFile) ? JSON.parse(fs.readFileSync(baselineFile, "utf8")) : {};
+    const stored = readBaseline(baselineFile) ?? {};
     const baseline = stored.rules ?? {};
     const committed = committedBaseline(root, group.name, baseSha);
     const groupCurrent = sliceObject(current, group.rules);
     const { problems, stale, lowered } = compare(groupCurrent, baseline, committed, files);
     const hasRaised = problems.some(problem => problem.raised);
+    const unadopted = group.rules.filter(rule => !Object.hasOwn(baseline, rule) && hasEntries(current[rule]));
+    if (unadopted.length) {
+      printError(`test-hygiene: ${group.name} has no counts for ${unadopted.join(", ")} yet; run package-kit test-hygiene --init to add today's`);
+    }
     if (group.reasoned) {
       for (const rule of group.rules) {
         if (!hasEntries((parsed.update ? lowered : baseline)[rule]) || hasReason(stored.reasons?.[rule])) continue;
@@ -928,7 +937,8 @@ export function runTestHygiene({ root, config = {}, args = [], env = process.env
         const reasons = group.reasoned
           ? Object.fromEntries(Object.entries(stored.reasons ?? {}).filter(([rule]) => hasEntries(lowered[rule])))
           : undefined;
-        writeBaseline(baselineFile, lowered, reasons);
+        // A zero for a rule that was never adopted would keep --init from adding its counts.
+        writeBaseline(baselineFile, sliceObject(lowered, group.rules.filter(rule => !unadopted.includes(rule))), reasons);
         for (const { rule, file, count, limit } of stale) print(`test-hygiene: lowered ${rule} ${file} ${limit} -> ${count}`);
       }
     } else {

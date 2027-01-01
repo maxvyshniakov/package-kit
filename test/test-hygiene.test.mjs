@@ -658,6 +658,70 @@ test("--init writes only missing baseline files when core baseline already exist
   assert.deepEqual(combined.rules, { "fixed-sleep": {}, "classname-split": { "test/a.test.tsx": 1 } });
 });
 
+test("--init adds the counts of newly enabled rules to an existing baseline and moves no other count", () => {
+  const repo = repository({
+    "test/a.test.mjs": sleepy(2),
+    "test/b.test.mjs": 'test("b", () => { if (a) expect(b).toBe(1); });\n',
+  });
+  const baselineFile = path.join(repo.root, "test-hygiene-baseline.json");
+  const stored = () => JSON.parse(fs.readFileSync(baselineFile, "utf8")).rules;
+  assert.equal(run(repo.root, ["--init"]).code, 0);
+  repo.commit();
+
+  const config = { testHygiene: { rules: ["fixed-sleep", "timing-assert", "unguarded-loop-assert", "conditional-assert"] } };
+  write(repo.root, { "test/a.test.mjs": sleepy(3) });
+  const red = run(repo.root, [], config);
+  assert.equal(red.code, 1);
+  assert.match(red.err, /has no counts for conditional-assert yet; run package-kit test-hygiene --init/);
+  assert.doesNotMatch(red.err, /no counts for [^;]*(?:fixed-sleep|unguarded-loop-assert)/);
+
+  // --update records no zero for the new rule, which would keep --init from adding its counts.
+  assert.equal(run(repo.root, ["--update"], config).code, 1);
+  assert.ok(!Object.hasOwn(stored(), "conditional-assert"));
+
+  const init = run(repo.root, ["--init"], config);
+  assert.equal(init.code, 0, init.err);
+  assert.match(init.out, /added conditional-assert to test-hygiene-baseline\.json with 1 findings/);
+  const adopted = {
+    "fixed-sleep": { "test/a.test.mjs": 2 }, "timing-assert": {},
+    "unguarded-loop-assert": {}, "conditional-assert": { "test/b.test.mjs": 1 },
+  };
+  assert.deepEqual(stored(), adopted);
+  assert.match(run(repo.root, [], config).err, /fixed-sleep in test\/a\.test\.mjs: 3 findings, baseline allows 2/, "--init hides no growth");
+
+  write(repo.root, { "test/a.test.mjs": sleepy(2) });
+  assert.equal(run(repo.root, [], config).code, 0);
+  repo.commit();
+  const again = run(repo.root, ["--init"], config);
+  assert.equal(again.code, 1);
+  assert.match(again.err, /exists; use --update to lower it/);
+
+  // Dropping a rule's counts to seed higher ones is a raise against the base.
+  const { "conditional-assert": dropped, ...rest } = adopted;
+  write(repo.root, {
+    "test/b.test.mjs": 'test("b", () => { if (a) expect(b).toBe(1); if (c) expect(d).toBe(1); });\n',
+    "test-hygiene-baseline.json": JSON.stringify({ version: 1, rules: rest }),
+  });
+  assert.equal(run(repo.root, ["--init"], config).code, 0);
+  const raised = run(repo.root, ["--base", "HEAD"], config);
+  assert.equal(raised.code, 1);
+  assert.match(raised.err, /raises conditional-assert for test\/b\.test\.mjs to 2 \(the base has 1\)/);
+});
+
+test("--init adds rules to an existing extraBaseline and keeps the counts of rules that are off", () => {
+  const repo = repository({
+    "test/b.test.mjs": 'test("b", () => { if (a) expect(b).toBe(1); });\n',
+    "extra.json": JSON.stringify({ version: 1, rules: { "classname-split": { "test/b.test.mjs": 4 } } }),
+  });
+  const config = { testHygiene: { rules: ["conditional-assert"], extraBaseline: "extra.json" } };
+  const init = run(repo.root, ["--init"], config);
+  assert.equal(init.code, 0, init.err);
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(repo.root, "extra.json"), "utf8")).rules, {
+    "classname-split": { "test/b.test.mjs": 4 },
+    "conditional-assert": { "test/b.test.mjs": 1 },
+  });
+});
+
 test("--update prints an explicit message when blocked by a raised baseline", () => {
   const repo = repository({ "test/a.test.mjs": sleepy(1) });
   run(repo.root, ["--init"]);
