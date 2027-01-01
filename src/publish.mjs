@@ -317,7 +317,7 @@ export async function runPublish(config, { resume = false, fetch: fetcher = glob
   const { access } = config.publish;
   // GitHub Packages alone keeps `bun publish` in the package directory.
   const packOnce = registries.includes("npm");
-  const git = gitRunner(root);
+  const git = gitRunner(root, { env });
   const fail = (lines) => {
     for (const line of lines) console.error(line);
     return 1;
@@ -327,7 +327,7 @@ export async function runPublish(config, { resume = false, fetch: fetcher = glob
   if (!pkg || others.length) return fail(["Not publishing: expected exactly one released package (the root package or one under packages/)."]);
   const tag = `v${pkg.version}`;
   const gate = releaseGate(config);
-  const { token, source } = resolveToken();
+  const { token, source } = resolveToken(env);
   if (token && source !== "GITHUB_TOKEN") console.log(`GITHUB_TOKEN unset; publishing with ${source}.`);
   git("fetch", "--quiet", "--tags", "origin", "main");
   const head = git("rev-parse", "HEAD");
@@ -344,7 +344,7 @@ export async function runPublish(config, { resume = false, fetch: fetcher = glob
     npm: {
       inActions: Boolean(env.GITHUB_ACTIONS),
       oidc: Boolean(env.ACTIONS_ID_TOKEN_REQUEST_URL),
-      npmVersion: registries.includes("npm") ? installedNpm() : undefined,
+      npmVersion: registries.includes("npm") ? installedNpm(env) : undefined,
       publishConfigRegistry: pkg.manifest.publishConfig?.registry,
     },
   });
@@ -443,11 +443,11 @@ export async function runPublish(config, { resume = false, fetch: fetcher = glob
   }
   if (action === "publish" && !packOnce) {
     // prepack builds dist; the root bunfig.toml supplies the registry and token.
-    execFileSync("bun", publishArguments(fs.existsSync(bunfig) ? bunfig : undefined), { cwd: pkg.dir, stdio: "inherit", env: { ...process.env, GITHUB_TOKEN: token } });
+    execFileSync("bun", publishArguments(fs.existsSync(bunfig) ? bunfig : undefined), { cwd: pkg.dir, stdio: "inherit", env: { ...env, GITHUB_TOKEN: token } });
   } else if (action === "publish") {
     const workDir = fs.mkdtempSync(path.join(os.tmpdir(), "package-kit-publish-"));
     try {
-      const archive = await releaseArchive({ pkg, clients, published, workDir });
+      const archive = await releaseArchive({ pkg, clients, published, workDir, env });
       if (archive.refusal) return fail([`Not publishing ${pkg.name}@${pkg.version}: ${archive.refusal}`]);
       integrity = archive.integrity;
       console.log(`Archive ${path.basename(archive.tarball)} (${integrity}); checking it as a consumer installs it.`);
@@ -456,7 +456,7 @@ export async function runPublish(config, { resume = false, fetch: fetcher = glob
       }
       for (const kind of registriesToPublish(registries, published)) {
         if (kind === "github") {
-          execFileSync("bun", publishArguments(fs.existsSync(bunfig) ? bunfig : undefined, archive.tarball), { cwd: pkg.dir, stdio: "inherit", env: { ...process.env, GITHUB_TOKEN: token } });
+          execFileSync("bun", publishArguments(fs.existsSync(bunfig) ? bunfig : undefined, archive.tarball), { cwd: pkg.dir, stdio: "inherit", env: { ...env, GITHUB_TOKEN: token } });
         } else {
           // Outside the repository with isolated userconfig/env, so neither repo nor $HOME/.npmrc can bypass OIDC.
           try {
@@ -486,9 +486,9 @@ export async function runPublish(config, { resume = false, fetch: fetcher = glob
   return pushTag();
 }
 
-function installedNpm() {
+function installedNpm(env) {
   try {
-    return execFileSync("npm", ["--version"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+    return execFileSync("npm", ["--version"], { env, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
   } catch {
     return undefined;
   }
@@ -500,10 +500,10 @@ function installedNpm() {
  * dist.integrity), so every registry serves the same bytes; otherwise
  * `bun pm pack`, which runs prepack and resolves workspace: and catalog: ranges.
  */
-export async function releaseArchive({ pkg, clients, published = {}, workDir, pack = packArchive }) {
+export async function releaseArchive({ pkg, clients, published = {}, workDir, env = process.env, pack = packArchive }) {
   const source = Object.keys(published).find(kind => published[kind]);
   if (!source) {
-    const tarball = pack(pkg, workDir);
+    const tarball = pack(pkg, workDir, env);
     return { tarball, integrity: tarballIntegrity(fs.readFileSync(tarball)) };
   }
   const manifest = await clients[source].manifest(pkg.name, pkg.version);
@@ -519,8 +519,8 @@ export async function releaseArchive({ pkg, clients, published = {}, workDir, pa
   return { tarball, integrity };
 }
 
-function packArchive(pkg, workDir) {
-  const tarball = execFileSync("bun", ["pm", "pack", "--quiet", "--destination", workDir], { cwd: pkg.dir, encoding: "utf8", stdio: ["ignore", "pipe", "inherit"] }).trim().split("\n").at(-1);
+function packArchive(pkg, workDir, env) {
+  const tarball = execFileSync("bun", ["pm", "pack", "--quiet", "--destination", workDir], { cwd: pkg.dir, env, encoding: "utf8", stdio: ["ignore", "pipe", "inherit"] }).trim().split("\n").at(-1);
   if (!fs.existsSync(tarball)) throw new Error(`bun pm pack did not produce ${tarball}`);
   return tarball;
 }
@@ -601,7 +601,7 @@ export async function runPrerelease(
         registries,
         inActions: parsed.dryRun ? true : Boolean(baseEnv.GITHUB_ACTIONS),
         oidc: parsed.dryRun ? true : Boolean(baseEnv.ACTIONS_ID_TOKEN_REQUEST_URL),
-        npmVersion: npmVersion !== undefined ? npmVersion : installedNpm(),
+        npmVersion: npmVersion !== undefined ? npmVersion : installedNpm(baseEnv),
         publishConfigRegistry: pkg.manifest.publishConfig?.registry,
       });
       if (blockers.length) return fail([`Not publishing ${pkg.name} prerelease:`, ...blockers.map(blocker => `  ${blocker}`)]);

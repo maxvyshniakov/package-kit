@@ -15,6 +15,7 @@ Versions and release rules: [README.md](README.md#versioning).
 - `shoot` and `release-gate` lease through the shipped `templates/run-leased.mjs` instead of an older copy of it, so a signal or a second event after their command ended no longer matters. Their message when `PACKAGE_KIT_SLOT_WAIT` runs out now starts with `run-leased:`.
 - `safari`: a focus watcher that cannot start because the process is out of file descriptors fails the launch with that reason, instead of a `TypeError` followed by an unhandled rejection.
 - `release-gate`: the Bun version check runs the `bun` on the `PATH` the gate's steps use, when a caller passes its own environment, instead of the one on the gate process's `PATH`.
+- `publish`: a caller that passes its own environment to `runPublish` or `runPrerelease` gets its `GITHUB_TOKEN`, `PATH` and the rest of it used for the token lookup (`gh` included), the npm version check, `git`, packing and `bun publish`, instead of the publishing process's own.
 
 ## 2.4.0 - 2026-12-30
 

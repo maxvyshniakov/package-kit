@@ -10,13 +10,13 @@ export { BUN_VERSION, bunTooOld, compareBunVersions, localBunVersion } from "./t
 /** { token, source } with source "GITHUB_TOKEN" | "gh auth token", or { token: undefined }. */
 export function resolveToken(env = process.env, ghToken = readGhToken) {
   if (env.GITHUB_TOKEN) return { token: env.GITHUB_TOKEN, source: "GITHUB_TOKEN" };
-  const token = ghToken();
+  const token = ghToken(env);
   return token ? { token, source: "gh auth token" } : { token: undefined };
 }
 
-function readGhToken() {
+function readGhToken(env) {
   try {
-    return execFileSync("gh", ["auth", "token"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim() || undefined;
+    return execFileSync("gh", ["auth", "token"], { env, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim() || undefined;
   } catch {
     return undefined;
   }
