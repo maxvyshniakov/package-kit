@@ -9,6 +9,7 @@ Versions and release rules: [README.md](README.md#versioning).
 - `release-gate`: on macOS, the software-compositing probe and the wrapped Chromium executables start with `--use-mock-keychain --password-store=basic`, so a Chromium started without Playwright does not ask for access to the login keychain ("Chromium Safe Storage").
 - `release-gate`: a Chromium that cannot be started (missing or not executable) fails the gate's `software Chromium` leg with the reason, instead of crashing the gate and leaving a `package-kit-chromium-*` directory in the temporary directory.
 - `release-gate`: the software-compositing probe reports every failure to start Chromium as `Chromium did not start: <reason>` with the original error as `cause`, and fails as soon as Chromium exits or closes its DevTools connection, with the exit code and stderr, instead of waiting for the timeout.
+- `release-gate`: a step whose command cannot be started (not a program, arguments and environment too long) fails its leg and records the failed gate, instead of ending the gate with a bare `spawn` error and no record.
 
 ## 2.4.0 - 2026-12-30
 

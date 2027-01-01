@@ -268,6 +268,23 @@ test("a failed gate records a failed status and no pass", async () => {
   }
 });
 
+test("a step whose command cannot be started fails its leg, and the gate records it", async () => {
+  // Not a program: spawn() throws ENOEXEC instead of emitting "error".
+  const fixture = gateFixture({ bunBody: () => "\x7fELF not a program" });
+  try {
+    const { result, output } = await fixture.gate();
+    assert.equal(result, 1, output);
+    assert.match(output, /bun: spawn ENOEXEC/);
+    assert.match(output, /FAIL install .*exit 127/);
+    const state = readGateState(path.join(fixture.root, ".git/package-kit-gate"), fixture.sha);
+    assert.equal(state.failedLeg, "install");
+    assert.equal(state.exitCode, 127);
+    assert.equal(fixture.github.statuses[0]?.state, "failure");
+  } finally {
+    fixture.cleanup();
+  }
+});
+
 test("a commit GitHub does not have yet passes locally and is attested by the next run after the push", async () => {
   const fixture = gateFixture();
   try {

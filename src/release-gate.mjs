@@ -670,16 +670,25 @@ export async function runReleaseGate(config, args = [], deps = {}) {
           lastStepOutput += text;
           if (lastStepOutput.length > STEP_OUTPUT_CAP) lastStepOutput = lastStepOutput.slice(-STEP_OUTPUT_CAP);
         };
-        const child = spawn(file, stepArgs, { cwd: worktree, env: { ...stepEnv, ...extraEnv }, stdio: ["ignore", "pipe", "pipe"] });
-        signals.track(child);
-        child.stdout.on("data", chunk => { appendOutput(chunk); say(chunk); });
-        child.stderr.on("data", chunk => { appendOutput(chunk); say(chunk, stderr); });
-        child.on("error", error => {
+        const notStarted = error => {
           const line = `${file}: ${error.message}\n`;
           appendOutput(line);
           say(line, stderr);
           resolve(127);
-        });
+        };
+        // spawn() reports some codes (ENOENT, EACCES) as an "error" event and
+        // throws the others (ENOEXEC, ENOTDIR, E2BIG).
+        let child;
+        try {
+          child = spawn(file, stepArgs, { cwd: worktree, env: { ...stepEnv, ...extraEnv }, stdio: ["ignore", "pipe", "pipe"] });
+        } catch (error) {
+          return notStarted(error);
+        }
+        signals.track(child);
+        // No pipes when the process is out of file descriptors (EMFILE).
+        child.stdout?.on("data", chunk => { appendOutput(chunk); say(chunk); });
+        child.stderr?.on("data", chunk => { appendOutput(chunk); say(chunk, stderr); });
+        child.on("error", notStarted);
         child.on("close", (code, signal) => {
           signals.track(undefined);
           resolve(code ?? 128 + os.constants.signals[signal]);
