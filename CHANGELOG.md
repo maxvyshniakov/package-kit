@@ -19,6 +19,8 @@ Versions and release rules: [README.md](README.md#versioning).
 - `packed-consumer`: `runPackedConsumer`, `packedArchives` and `inspectTarball` take an `env` for the commands they run, `process.env` by default.
 - `update-package-kit.yml`: a repository with a `scripts/run-leased.mjs` gets it synced to the new version's template (`package-kit migrate --sync`) and committed with the update, so `migrate --check` and `release-gate` do not fail on the old copy. When syncing it or the managed hooks fails, the fallback pull request says so.
 - `update-package-kit.yml`: the pull request for a major version bump says the bump needs a review, instead of claiming that a direct push was rejected.
+- `publish`: `runPublish` started from a Git hook drops the hook's `GIT_DIR`, `GIT_WORK_TREE` and related variables, as `runPrerelease` does, so `git`, packing and the uploads work on the published repository.
+- `publish`: `runPublish` requests the `publish.notify` workflows through the `fetch` its caller passes, instead of the global one.
 
 ## 2.4.0 - 2026-12-30
 

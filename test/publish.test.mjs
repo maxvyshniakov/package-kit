@@ -140,7 +140,7 @@ test("publish notifies only after tagging", () => {
   const source = readFileSync(new URL("../src/publish.mjs", import.meta.url), "utf8");
   const pushTag = source.slice(source.indexOf("const pushTag = async () => {"), source.indexOf("  if (action === \"done\") {"));
   const tagPush = pushTag.indexOf('git("push", "origin", tag);');
-  const notifyCall = pushTag.indexOf("await notifyAll(config.publish.notify, token)");
+  const notifyCall = pushTag.indexOf("await notifyAll(config.publish.notify, token, fetcher)");
   assert.ok(tagPush > 0 && notifyCall > tagPush, "notifications follow the tag push");
   assert.match(pushTag, /tagPushRecovery/, "a declined push prints the GH007 recovery");
   // --resume's "done" path and a fresh publication push the tag the same way.
@@ -1107,9 +1107,11 @@ const [realBun, realGit] = ["bun", "git"].map(tool => execFileSync("sh", ["-c", 
  * whose own PATH ("ambient") and the caller's env.PATH ("isolated") hold
  * different bun, npm, gh and git. Neither uploads: both log who ran with which
  * token, so a dropped env shows up as an "ambient" line, and a merged one as
- * "leaked". `gits` holds the distinct lines of the many git calls.
+ * "leaked", and a hook's GIT_DIR as "hooked". `gits` holds the distinct lines
+ * of the many git calls. Workflow requests to the injected fetch are logged
+ * too; the global fetch refuses, so nothing reaches the network.
  */
-function publishWithIsolatedEnv({ registry, prerelease, env = {}, npmVersion = "11.19.1" }) {
+function publishWithIsolatedEnv({ registry, notify: targets = [], prerelease, env = {}, npmVersion = "11.19.1" }) {
   const repository = tempRepository(rootPackageFiles({
     "index.mjs": "export const example = 1;\n",
     "package.json": { name: "@maxvyshniakov/example", version: "0.2.0", type: "module", exports: { ".": "./index.mjs" }, files: ["index.mjs"] },
@@ -1129,7 +1131,7 @@ function publishWithIsolatedEnv({ registry, prerelease, env = {}, npmVersion = "
     for (const [who, version] of [["ambient", "99.0.0"], ["isolated", npmVersion]]) {
       const bin = path.join(scratch.root, who);
       mkdirSync(bin);
-      const record = `echo "${who} $(basename "$0") $1 token=$GITHUB_TOKEN marker=$MARKER$LEAK" >> '${log}'`;
+      const record = `echo "${who} $(basename "$0") $1 token=$GITHUB_TOKEN marker=$MARKER$LEAK\${GIT_DIR:+ hooked}" >> '${log}'`;
       const tools = {
         bun: `case "$1" in
   publish) ${record}; case "$2" in *.tgz) cp "$2" '${uploaded}';; esac;;
@@ -1138,7 +1140,7 @@ function publishWithIsolatedEnv({ registry, prerelease, env = {}, npmVersion = "
 esac`,
         npm: `if [ "$1" = --version ]; then echo ${version}; else ${record}; fi`,
         gh: `echo ${who}-gh-token`,
-        git: `echo "${who} git marker=$MARKER$LEAK" >> '${gitLog}'; exec '${realGit}' "$@"`,
+        git: `echo "${who} git marker=$MARKER$LEAK\${GIT_DIR:+ hooked}" >> '${gitLog}'; exec '${realGit}' "$@"`,
       };
       for (const [tool, body] of Object.entries(tools)) writeFileSync(path.join(bin, tool), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
     }
@@ -1147,9 +1149,11 @@ esac`,
       import { withDefaults } from ${JSON.stringify(new URL("../src/config.mjs", import.meta.url).href)};
       import { runPrerelease, runPublish } from ${JSON.stringify(new URL("../src/publish.mjs", import.meta.url).href)};
       import { tarballIntegrity } from ${JSON.stringify(new URL("../src/registry.mjs", import.meta.url).href)};
-      const config = withDefaults({ publish: { registry: ${JSON.stringify(registry)} }, packedConsumer: { types: false } });
+      const config = withDefaults({ publish: { registry: ${JSON.stringify(registry)}, notify: ${JSON.stringify(targets)} }, packedConsumer: { types: false } });
       config.root = ${JSON.stringify(repository.root)};
+      globalThis.fetch = async url => { throw new Error("the global fetch was asked for " + url); };
       const fetch = async url => {
+        if (url.endsWith("/dispatches")) fs.appendFileSync(${JSON.stringify(log)}, "dispatch " + url + "\\n");
         const dist = fs.existsSync(${JSON.stringify(uploaded)}) ? { integrity: tarballIntegrity(fs.readFileSync(${JSON.stringify(uploaded)})) } : {};
         const served = { version: "0.2.0", dist };
         return { ok: true, status: 200, json: async () => ({ visibility: "private", ...served, versions: { "0.2.0": served } }) };
@@ -1180,6 +1184,26 @@ test("runPublish publishes to GitHub Packages with the caller's token, PATH and 
   const { code, output, ran } = publishWithIsolatedEnv({ registry: "github", env: { GITHUB_TOKEN: "caller-token" } });
   assert.deepEqual(ran, ["isolated bun publish token=caller-token marker=caller"], output);
   assert.equal(code, 0, output);
+});
+
+test("runPublish from a Git hook ignores the hook's GIT_DIR in git, packing and publishing", () => {
+  const { code, output, ran, gits } = publishWithIsolatedEnv({
+    registry: ["github", "npm"],
+    env: { GITHUB_TOKEN: "caller-token", GIT_DIR: "/nonexistent/outer/.git", GIT_WORK_TREE: "/nonexistent/outer" },
+  });
+  assert.equal(code, 0, output);
+  assert.deepEqual(gits, ["isolated git marker=caller"], output);
+  assert.deepEqual(ran.filter(line => line.includes("hooked")), [], output);
+  assert.equal(ran.length, 4, "pack, install and both uploads ran");
+});
+
+test("runPublish requests the follow-up workflows through the caller's fetch", () => {
+  const { code, output, ran } = publishWithIsolatedEnv({ registry: "github", notify: [dataGrid], env: { GITHUB_TOKEN: "caller-token" } });
+  assert.equal(code, 0, output);
+  assert.deepEqual(ran, [
+    "isolated bun publish token=caller-token marker=caller",
+    "dispatch https://api.github.com/repos/maxvyshniakov/data-grid/actions/workflows/update-catalog-dependencies.yml/dispatches",
+  ], output);
 });
 
 test("without GITHUB_TOKEN in the caller's environment, runPublish asks the gh on the caller's PATH", () => {

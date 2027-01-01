@@ -310,8 +310,10 @@ async function waitForChecks(github, workflow, sha) {
   }
 }
 
-export async function runPublish(config, { resume = false, fetch: fetcher = globalThis.fetch, sleep, now, env = process.env } = {}) {
+export async function runPublish(config, { resume = false, fetch: fetcher = globalThis.fetch, sleep, now, env: callerEnv = process.env } = {}) {
   const { root } = config;
+  // A Git hook's GIT_DIR and friends would point git, prepack and the uploads at another repository.
+  const env = cleanEnvironment(callerEnv);
   const workflow = config.publish.checks;
   const registries = registriesOf(config.publish.registry);
   const { access } = config.publish;
@@ -397,7 +399,7 @@ export async function runPublish(config, { resume = false, fetch: fetcher = glob
     }
     console.log(`Published ${pkg.name}@${pkg.version} to ${registries.map(kind => clients[kind].url).join(" and ")} and pushed ${tag}, tagged as ${tagger}.`);
     // A failed request only warns; each target's own schedule is the fallback.
-    await notifyAll(config.publish.notify, token);
+    await notifyAll(config.publish.notify, token, fetcher);
     return 0;
   };
   if (action === "done") {
