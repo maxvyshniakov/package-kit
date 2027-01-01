@@ -424,6 +424,20 @@ test("the exports report follows imports and ignores text that only looks like o
   assert.equal(entries["."].files, 4, "index, shared, button and its lazy chunk");
 });
 
+test("nested conditions and fallback arrays are measured at their runtime target", t => {
+  for (const value of [
+    { import: { types: "./dist/index.d.ts", default: "./dist/index.js" } },
+    ["./dist/index.js"],
+    { node: "./dist/index.js", types: "./dist/index.d.ts" },
+  ]) {
+    const { root, cleanup } = tempRepository(builtFiles({ "package.json": { ...manifest, exports: { ".": value } } }));
+    t.after(cleanup);
+    const { consumers, entries } = measure(root, { bundles: { full: { allowedPackages: ["tiny"] } } });
+    assert.deepEqual(Object.keys(entries), ["."], JSON.stringify(value));
+    assert.ok(Object.hasOwn(consumers.full.modules, path.join(root, "dist/button.js")), JSON.stringify(value));
+  }
+});
+
 test("a string exports is measured as the root export", t => {
   const { root, cleanup } = tempRepository(builtFiles({ "package.json": { ...manifest, exports: "./dist/index.js" } }));
   t.after(cleanup);

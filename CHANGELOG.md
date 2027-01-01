@@ -22,7 +22,9 @@ Versions and release rules: [README.md](README.md#versioning).
 - `publish`: `runPublish` started from a Git hook drops the hook's `GIT_DIR`, `GIT_WORK_TREE` and related variables, as `runPrerelease` does, so `git`, packing and the uploads work on the published repository.
 - `publish`: `runPublish` requests the `publish.notify` workflows through the `fetch` its caller passes, instead of the global one.
 - `packed-consumer` and `size`: `"exports": "./index.mjs"`, or a conditions object without subpaths, is the package's root export. A string was read character by character, and `size` found no `"."` export.
+- `packed-consumer` and `size`: an export with nested conditions, a fallback array or a `node` condition resolves to the file Node's `import` loads, the first matching condition in the manifest's order. Nested conditions crashed `size`; `packed-consumer` did not import an entrypoint exported through an array or `node` alone.
 - `docs/reference.md`: the `update-package-kit.yml` inputs match the workflow: `branch` defaults to `dev`, `timeout-minutes` (20) is listed, and the nonexistent `verify` is gone.
+- `docs/reference.md`: `browser.yml`'s `build` and the actions' `token` list their defaults, and the default `runner` is `["ubuntu-latest"]` everywhere.
 
 ## 2.4.0 - 2026-12-30
 

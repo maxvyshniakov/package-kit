@@ -26,6 +26,25 @@ test("export targets and entrypoints come from the manifest's exports", () => {
   assert.deepEqual(entrySpecifiers(manifest), ["@maxvyshniakov/example", "@maxvyshniakov/example/multiline"]);
 });
 
+test("the runtime target is the one Node's import resolves, through nested conditions and fallback arrays", () => {
+  for (const [value, expected] of [
+    [{ import: { types: "./dist/index.d.ts", default: "./dist/index.js" } }, "./dist/index.js"],
+    [["./dist/index.js"], "./dist/index.js"],
+    [{ node: "./dist/index.js", types: "./dist/index.d.ts" }, "./dist/index.js"],
+    [[{ require: "./dist/index.cjs" }, { import: ["./dist/index.js"] }], "./dist/index.js"],
+    [{ node: { require: "./dist/index.cjs" }, default: "./dist/index.js" }, "./dist/index.js"],
+    [{ node: "./dist/node.js", import: "./dist/index.js" }, "./dist/node.js"],
+    [{ node: null, default: "./dist/index.js" }, null],
+    [{ import: { types: "./dist/index.d.ts" } }, null],
+    [{ require: "./dist/index.cjs" }, null],
+    [[], null],
+    [null, null],
+  ]) {
+    assert.equal(runtimeTarget(value), expected, JSON.stringify(value));
+    assert.deepEqual(entrySpecifiers({ name: manifest.name, exports: { ".": value } }), expected ? [manifest.name] : [], JSON.stringify(value));
+  }
+});
+
 test("exports without subpaths, a string or a conditions object, is the root export", () => {
   for (const exports of ["./dist/index.js", { types: "./dist/index.d.ts", import: "./dist/index.js" }]) {
     const root = { name: manifest.name, version: "1.0.0", exports };

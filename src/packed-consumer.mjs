@@ -39,9 +39,24 @@ export function exportTargets(value) {
   return [];
 }
 
+/** The conditions Node's import() matches. */
+const IMPORT_CONDITIONS = new Set(["node-addons", "node", "import", "module-sync", "default"]);
+
+/** As Node resolves it: undefined when no condition matches, so the search goes on; null when the export is blocked. */
+function resolveTarget(value) {
+  if (typeof value === "string" || value === null) return value;
+  if (Array.isArray(value)) return value.map(resolveTarget).find(target => target != null);
+  if (typeof value !== "object") return undefined;
+  for (const [condition, nested] of Object.entries(value)) {
+    const target = IMPORT_CONDITIONS.has(condition) ? resolveTarget(nested) : undefined;
+    if (target !== undefined) return target;
+  }
+  return undefined;
+}
+
+/** The file an export's import loads, through nested conditions in their order and fallback arrays; null for none. */
 export function runtimeTarget(value) {
-  if (typeof value === "string") return value;
-  return value?.import ?? value?.default ?? null;
+  return resolveTarget(value) ?? null;
 }
 
 /** A manifest's exports by subpath. A string, an array or a conditions object without subpaths is the root export. */

@@ -533,21 +533,47 @@ function documentedInputs(cell) {
   return inputs;
 }
 
-test("docs/reference.md lists every reusable workflow's inputs, and the defaults it names are theirs", () => {
-  const lines = read(path.join(kitRoot, "docs/reference.md")).split("\n");
-  const rows = lines.slice(lines.indexOf("| Workflow | Inputs |"));
-  for (const workflow of [...reusable, "verified-tree.yml"]) {
-    const file = path.join(workflowsDir, workflow);
-    const parsed = spawnSync("bun", ["-e", `console.log(JSON.stringify(Bun.YAML.parse(await Bun.file(${JSON.stringify(file)}).text())));`], { encoding: "utf8" });
-    assert.equal(parsed.status, 0, parsed.stderr);
-    const { inputs } = JSON.parse(parsed.stdout).on.workflow_call;
-    const row = rows.find(line => line.startsWith(`| \`${workflow}\` |`));
-    const documented = documentedInputs(row.slice(row.indexOf("|", 1) + 1, row.lastIndexOf("|")));
-    assert.deepEqual([...documented.keys()].sort(), Object.keys(inputs).sort(), workflow);
-    for (const [name, { default: value }] of Object.entries(inputs)) {
-      // An input without a note names no default; runner's is given once, below the table.
-      if (value === undefined || value === "" || !documented.get(name)) continue;
-      assert.ok(documented.get(name).includes(String(value)), `${workflow} ${name} defaults to ${value}, documented as ${documented.get(name)}`);
+/** Whether a note states `value` as the default: first in the parentheses, or after "default". */
+function statesDefault(note, value) {
+  const literal = String(value).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp(`(?:^ \\(|\\bdefault )(?:\`${literal}\`|${literal})(?=[;:,)])`).test(note);
+}
+
+test("a documented default is the whole value, not a part of it or another number in the note", () => {
+  assert.ok(statesDefault(" (20)", 20));
+  assert.ok(statesDefault(" (`dev`: the branch updated)", "dev"));
+  assert.ok(statesDefault(" (the caller's `toJSON(needs)`; default `{}`)", "{}"));
+  assert.ok(!statesDefault(" (20)", 2));
+  assert.ok(!statesDefault(" (1; 0 for a range step)", 0));
+  assert.ok(!statesDefault("", 0));
+});
+
+test("docs/reference.md lists every reusable workflow's inputs and their defaults", () => {
+  const reference = read(path.join(kitRoot, "docs/reference.md"));
+  const lines = reference.split("\n");
+  const table = lines.slice(lines.indexOf("| Workflow | Inputs |") + 2);
+  const rows = new Map(table.slice(0, table.findIndex(line => !line.startsWith("|"))).map(line => {
+    const [, name, cell] = /^\| `([^`]+)`[^|]*\|(.*)\|$/.exec(line) ?? assert.fail(`not a workflow row: ${line}`);
+    return [name, cell];
+  }));
+  const files = [...new Set([...fs.readdirSync(workflowsDir).filter(file => /\.ya?ml$/.test(file)), ...rows.keys()])];
+  const paths = files.map(name => name.startsWith("actions/") ? path.join(kitRoot, name, "action.yml") : path.join(workflowsDir, name));
+  const parsed = spawnSync("bun", ["-e", `console.log(JSON.stringify(await Promise.all(${JSON.stringify(paths)}.map(async file => Bun.YAML.parse(await Bun.file(file).text())))));`], { encoding: "utf8" });
+  assert.equal(parsed.status, 0, parsed.stderr);
+  for (const [index, definition] of JSON.parse(parsed.stdout).entries()) {
+    const name = files[index];
+    const called = name.startsWith("actions/") ? definition : definition.on?.workflow_call;
+    if (called === undefined && !rows.has(name)) continue;
+    assert.ok(called, `${name} is in the table but has no workflow_call`);
+    assert.ok(rows.has(name), `${name} has no row in the table`);
+    const documented = documentedInputs(rows.get(name));
+    const inputs = called.inputs ?? {};
+    assert.deepEqual([...documented.keys()].sort(), Object.keys(inputs).sort(), name);
+    for (const [input, { default: value }] of Object.entries(inputs)) {
+      if (value === undefined || value === "") continue;
+      // runner's default is given once, below the table.
+      if (input === "runner") assert.ok(reference.includes(`\n\n\`runner\` is \`runs-on\` as JSON and defaults to \`'${value}'\`.`), `${name} runner defaults to ${value}`);
+      else assert.ok(statesDefault(documented.get(input), value), `${name} ${input} defaults to ${value}, documented as "${documented.get(input)}"`);
     }
   }
 });
