@@ -2,11 +2,13 @@
 // statement ends, TypeScript types, function spans, and whether one position is always reached with another.
 // All spans are `{ start, end }` with `end` exclusive.
 
-import { findMatchingClose } from "./test-hygiene-lex.mjs";
+import { escapeRe, findMatchingClose } from "./test-hygiene-lex.mjs";
 
 const FUNCTION_HEAD = /(?:\basync\s+)?\bfunction\b\s*\*?\s*[\w$]*$/;
-const TEST_CALL = /(?<![\w$.])(?:test|it|before|after|beforeEach|afterEach|beforeAll|afterAll)((?:\s*\.\s*\w+)*)\s*(?:<[^()]*>\s*)?(?=[(`])/g;
+const TEST_CALL = /(?<![\w$.])(?:test|it|before|after|beforeEach|afterEach|beforeAll|afterAll)((?:\s*\.\s*\w+)*)/g;
 const NOT_A_TEST = /\.\s*(?:describe|step|extend|use)\b/;
+// The callback of `it.each(table)` takes a row, not the test's context.
+const TAKES_ROWS = /\.\s*(?:each|for)\b/;
 // Calls that run their callback before they resolve, or fail.
 const RUNS_CALLBACK = /(?<![\w$])(?:waitFor|act)$/;
 const KEYWORD = /^(?:if|for|while|switch|catch|with|return|await|typeof|void|new|in|of|throw|case|else|do|yield|delete|instanceof)$/;
@@ -41,18 +43,31 @@ export function matchingOpen(code, close) {
   return 0;
 }
 
-/** The offset after the type arguments that open at the `<` at `pos`, or null when it is a comparison. */
+// Deeper than any type: it keeps a long row of comparisons from being read again from each `<`.
+const MAX_ANGLES = 30;
+
+/** The offset after the type arguments or parameters that open at the `<` at `pos`, or null when it is a comparison. */
 function anglesEnd(code, pos) {
   let depth = 0;
   for (let i = pos; i < code.length; i++) {
     const ch = code[i];
     if (/[([{]/.test(ch)) i = findMatchingClose(code, i);
-    else if (/[;)\]}]/.test(ch)) return null;
+    else if (/[;)\]}]/.test(ch) || /^(?:&&|\|\||[=!]=)/.test(code.slice(i, i + 2)) || depth > MAX_ANGLES) return null;
     else if (ch === "<") depth++;
     else if (ch === ">" && code[i - 1] !== "=" && --depth === 0) return i + 1;
   }
   return null;
 }
+
+/** The `(` (or the template) of the call whose callee ends at `pos`, after any type arguments, else null. */
+export function callOpen(code, pos) {
+  let open = skipSpace(code, pos);
+  if (code[open] === "<") open = skipSpace(code, anglesEnd(code, open) ?? open);
+  return /[(`]/.test(code[open] ?? "") ? open : null;
+}
+
+/** The `(` or template after the type arguments of a call, when the character at `pos` is their `<`, else null. */
+const genericCall = (code, pos) => (code[pos] === "<" && /[\w$]/.test(code[pos - 1] ?? "") ? callOpen(code, pos) : null);
 
 /** The `<` of the type arguments that close at the `>` at `pos`, or null when it is no such `>`. */
 export function anglesStart(code, pos) {
@@ -60,9 +75,9 @@ export function anglesStart(code, pos) {
   for (let i = pos; i >= 0; i--) {
     const ch = code[i];
     if (/[)\]}]/.test(ch)) i = matchingOpen(code, i);
-    else if (/[;([{]/.test(ch)) return null;
+    else if (/[;([{]/.test(ch) || depth > MAX_ANGLES) return null;
     else if (ch === ">" && code[i - 1] !== "=") depth++;
-    else if (ch === "<" && --depth === 0) return i;
+    else if (ch === "<" && --depth === 0) return anglesEnd(code, i) === pos + 1 ? i : null;
     if (depth === 0) return null;
   }
   return null;
@@ -75,10 +90,11 @@ export function calleeEnd(code, open) {
   return angles === null ? last + 1 : skipSpaceBack(code, angles - 1) + 1;
 }
 
-/** Offsets in `start..end` outside brackets where `re` (sticky) matches. */
+/** Offsets in `start..end` outside brackets, and the type arguments of calls, where `re` (sticky) matches. */
 export function topLevel(code, start, end, re) {
   const found = [];
   for (let i = start; i < end; i++) {
+    i = genericCall(code, i) ?? i;
     if (/[([{]/.test(code[i])) { i = findMatchingClose(code, i); continue; }
     const match = matchAt(re, code, i);
     if (!match) continue;
@@ -108,20 +124,19 @@ function completes(code, start, pos) {
 /** The end of the expression at `start`: a `;`, a closing bracket, a line end that completes it, or a `,` if asked. */
 export function expressionEnd(code, start, { comma = false } = {}) {
   for (let i = start; i < code.length; i++) {
+    i = genericCall(code, i) ?? i;
     const ch = code[i];
     if (/[([{]/.test(ch)) i = findMatchingClose(code, i);
     else if (/[;)\]}]/.test(ch) || (comma && ch === ",")) return i;
-    else if (comma && ch === "<" && /[\w$]/.test(code[i - 1] ?? "")) {
-      const end = anglesEnd(code, i);
-      if (end !== null && code[end] === "(") i = end - 1;
-    } else if (ch === "\n" && i > start && completes(code, start, i)) return i;
+    else if (ch === "\n" && i > start && completes(code, start, i)) return i;
   }
   return code.length;
 }
 
-/** The end of the statement at `start`, which may be a block or a braceless `if`/`for`/`while` of its own. */
-export function statementEnd(code, start) {
+/** The end of the statement at `start`, which may be a block or a braceless `if`/`for`/`while`/`do` of its own. */
+function statementEnd(code, start) {
   if (code[start] === "{") return findMatchingClose(code, start) + 1;
+  if (matchAt(/do\b/y, code, start)) return doTail(code, start).end;
   const control = matchAt(/(if|for|while)\b\s*(?:await\s*)?\(/y, code, start);
   if (!control) {
     const end = expressionEnd(code, start);
@@ -133,14 +148,26 @@ export function statementEnd(code, start) {
   return otherwise === null ? end : statementEnd(code, skipSpace(code, otherwise + 4));
 }
 
+/** The `while` (`pos`), its condition and the end of the `do <statement> while (...)` at `start`. */
+function doTail(code, start) {
+  const body = { start: skipSpace(code, start + 2) };
+  body.end = statementEnd(code, body.start);
+  const pos = skipSpace(code, body.end);
+  const open = matchAt(/while\s*\(/y, code, pos);
+  if (!open) return { pos: null, body, header: { start: pos, end: pos }, end: body.end };
+  const header = { start: pos + open[0].length, end: findMatchingClose(code, pos + open[0].length - 1) };
+  const end = skipSpace(code, header.end + 1);
+  return { pos, body, header, end: code[end] === ";" ? end + 1 : header.end + 1 };
+}
+
 function elseAt(code, end) {
   const pos = skipSpace(code, end);
   return matchAt(/else\b/y, code, pos) ? pos : null;
 }
 
-/** The offset after the TypeScript type at `pos`. The `=>` of function types are added to `arrows`. */
-export function typeEnd(code, pos, arrows = new Set()) {
-  let conditionals = 0;
+/** The offset after the TypeScript type at `pos`. */
+export function typeEnd(code, pos) {
+  let extending = false, conditionals = 0;
   for (let i = pos; ;) {
     i = skipSpace(code, i);
     while (/[|&]/.test(code[i] ?? "")) i = skipSpace(code, i + 1);
@@ -175,8 +202,8 @@ export function typeEnd(code, pos, arrows = new Set()) {
     }
     const next = skipSpace(code, i);
     const operator = matchAt(/[|&](?![|&])|\.(?!\.)|=>|\b(?:is|extends)\b|\?(?![.?])|:/y, code, next)?.[0];
-    if (!operator || (operator === "=>" && !params) || (operator === ":" && conditionals === 0)) return i;
-    if (operator === "=>") arrows.add(next);
+    if (!operator || (operator === "=>" && !params) || (operator === "?" && !extending) || (operator === ":" && conditionals === 0)) return i;
+    if (operator === "extends") extending = true;
     if (operator === "?") conditionals++;
     if (operator === ":") conditionals--;
     i = next + operator.length;
@@ -200,13 +227,49 @@ function callAround(code, start) {
   return null;
 }
 
+/** The offsets of the `=>` of function types in type arguments, casts, type aliases and variable types. */
+function typeArrows(code) {
+  const arrows = new Set();
+  const mark = (start, end) => { for (const { index } of code.slice(start, end).matchAll(/=>/g)) arrows.add(start + index); };
+  for (const { index } of code.matchAll(/</g)) {
+    const end = anglesEnd(code, index);
+    // `f<() => void>`, or the type parameters of `<T extends () => void>(a: T) => ...`
+    if (end !== null && (/[\w$]/.test(code[index - 1] ?? "") || code[skipSpace(code, end)] === "(")) mark(index, end);
+  }
+  for (const { index, 0: text } of code.matchAll(/(?<=[\s)\]}])(?:as|satisfies)\s/g)) mark(index, typeEnd(code, index + text.length));
+  for (const { index, 0: text } of code.matchAll(/(?<![\w$.])type\s+[\w$]+\s*(?=[<=])/g)) {
+    const name = index + text.length;
+    const assign = code[name] === "<" ? skipSpace(code, anglesEnd(code, name) ?? name) : name;
+    if (code[assign] === "=") mark(assign, typeEnd(code, assign + 1));
+  }
+  for (const { index, 0: text } of code.matchAll(/(?<![\w$.])(?:const|let|var)\s+(?:[\w$]+\s*!?|(?=[[{]))/g)) {
+    const pattern = index + text.length;
+    const colon = /[[{]/.test(code[pattern]) ? skipSpace(code, findMatchingClose(code, pattern) + 1) : pattern;
+    if (code[colon] === ":") mark(colon, typeEnd(code, colon + 1));
+  }
+  return { arrows, mark };
+}
+
+/** The spans of the types of the parameters in `params`. */
+function parameterTypes(code, params) {
+  const types = [];
+  for (let from = params.start; ;) {
+    const next = topLevel(code, from, params.end, /:|=(?!>)/y)[0];
+    if (!next) return types;
+    const type = next.text === ":";
+    const end = Math.max(next.end, type ? typeEnd(code, next.end) : expressionEnd(code, next.end, { comma: true }));
+    if (type) types.push({ start: next.end, end });
+    from = end;
+  }
+}
+
 /**
  * Every function with a body: `start` (its parameters), `end`, `params`, `body`, and `call`, the `(` of the call that
  * takes it as an argument. One without `call` is a helper, which runs only where something calls it, unless `invoked`.
  */
 function functionSpans(code) {
   const spans = [];
-  const arrows = new Set();
+  const { arrows, mark } = typeArrows(code);
   const add = (start, params, bodyStart) => {
     const end = code[bodyStart] === "{" ? findMatchingClose(code, bodyStart) + 1 : expressionEnd(code, bodyStart, { comma: true });
     const call = callAround(code, start);
@@ -223,23 +286,25 @@ function functionSpans(code) {
     const params = { start: open + 1, end: close };
     const colon = skipSpace(code, close + 1);
     const typed = code[colon] === ":" && code[skipSpaceBack(code, open - 1)] !== "?";
-    const types = new Set();
-    const after = typed ? typeEnd(code, colon + 1, types) : close + 1;
+    const after = typed ? typeEnd(code, colon + 1) : close + 1;
+    const addTyped = (start, bodyStart) => {
+      for (const type of [...parameterTypes(code, params), { start: close, end: after }]) mark(type.start, type.end);
+      add(start, params, bodyStart);
+    };
     const next = skipSpace(code, after);
     const keyword = head.match(FUNCTION_HEAD);
     if (keyword) {
-      for (const arrow of types) arrows.add(arrow);
       // Without a body it is an overload or `declare function`.
-      if (code[next] === "{") add(headEnd - keyword[0].length, params, next);
+      if (code[next] === "{") addTyped(headEnd - keyword[0].length, next);
+      else mark(open, after);
     } else if ((!word || word === "async") && code.startsWith("=>", next)) {
       if (arrows.has(next)) continue;
-      for (const arrow of types) arrows.add(arrow);
+      // `<T>() => ...` starts at its type parameters.
+      addTyped(word ? headEnd - word.length : skipSpace(code, headEnd), skipSpace(code, next + 2));
       arrows.add(next);
-      add(word ? headEnd - word.length : open, params, skipSpace(code, next + 2));
     } else if (word && !KEYWORD.test(word) && code[next] === "{" && !/[.\w$][^\S\n]*$/.test(head.slice(0, -word.length).replace(/\b(?:async|static|get|set|public|private|protected|override)\s+$/, ""))
       && !code.slice(after, next).includes("\n")) {
-      for (const arrow of types) arrows.add(arrow);
-      add(headEnd - word.length, params, next);
+      addTyped(headEnd - word.length, next);
     }
   }
   for (const match of code.matchAll(/(?<![\w$.])(?:async\s+)?([\w$]+)\s*=>/g)) {
@@ -251,15 +316,17 @@ function functionSpans(code) {
   return spans;
 }
 
-/** The argument lists of the test and hook calls that take a callback. */
-function testSpans({ codeOnly: code, literals }) {
+/**
+ * The argument lists of the test and hook calls that take a callback, those of a test's context (`t.test(...)`,
+ * `t.after(...)` of node:test) included.
+ */
+function testSpans({ codeOnly: code, literals }, functions) {
   const spans = [];
-  for (const match of code.matchAll(TEST_CALL)) {
-    if (NOT_A_TEST.test(match[1])) continue;
-    let open = match.index + match[0].length;
+  const add = (calleeStop, modifiers = "") => {
+    let open = NOT_A_TEST.test(modifiers) ? null : callOpen(code, calleeStop);
     // it.each`table`(name, fn)
     if (code[open] === "`") open = skipSpace(code, literals.find(({ start }) => start === open)?.end ?? code.length);
-    if (code[open] !== "(") continue;
+    if (code[open] !== "(") return;
     let end = findMatchingClose(code, open);
     // it.each(table)(name, fn), test.skipIf(condition)(name, fn)
     for (let next = skipSpace(code, end + 1); code[next] === "("; next = skipSpace(code, end + 1)) {
@@ -267,7 +334,21 @@ function testSpans({ codeOnly: code, literals }) {
       end = findMatchingClose(code, open);
     }
     // Without a callback it is another function.
-    if (/=>|\bfunction\b/.test(code.slice(open, end))) spans.push({ start: open, end: end + 1 });
+    if (/=>|\bfunction\b/.test(code.slice(open, end))) spans.push({ start: open, end: end + 1, rows: TAKES_ROWS.test(modifiers) });
+  };
+  for (const match of code.matchAll(TEST_CALL)) add(match.index + match[0].length, match[1]);
+  // Grows while it is read: a subtest has a context of its own.
+  for (const { start, rows } of spans) {
+    const callback = rows ? null : functions.findLast(({ call }) => call === start);
+    const name = callback && code.slice(callback.params.start, callback.params.end).match(/^\s*([\w$]+)/)?.[1];
+    if (!name) continue;
+    const word = new RegExp(`(?<![\\w$.])${escapeRe(name)}(?![\\w$])`);
+    const binds = ({ params }) => word.test(code.slice(params.start, params.end));
+    const calls = new RegExp(`${word.source}\\s*\\.\\s*(?:test|before|after|beforeEach|afterEach)(?![\\w$])`, "g");
+    for (const { index, 0: text } of code.slice(callback.body, callback.end).matchAll(calls)) {
+      const pos = callback.body + index;
+      if (innermost(functions.filter(binds), pos) === callback) add(pos + text.length);
+    }
   }
   return spans;
 }
@@ -293,12 +374,15 @@ function ifStatements(code) {
 }
 
 function loopStatements(code) {
-  return [...code.matchAll(/(?<![\w$.])(for|while)\s*(?:await\s*)?\(/g)].map(match => {
+  const dos = [...code.matchAll(/(?<![\w$.])do\b(?!\s*[:=(,.])/g)].map(({ index }) => ({ tail: doTail(code, index), index }));
+  const tails = new Set(dos.map(({ tail }) => tail.pos));
+  const loops = [...code.matchAll(/(?<![\w$.])(for|while)\s*(?:await\s*)?\(/g)].filter(({ index }) => !tails.has(index)).map(match => {
     const open = match.index + match[0].length - 1;
     const close = findMatchingClose(code, open);
     const start = skipSpace(code, close + 1);
     return { pos: match.index, keyword: match[1], header: { start: open + 1, end: close }, body: { start, end: statementEnd(code, start) } };
   });
+  return [...loops, ...dos.map(({ tail: { header, body }, index }) => ({ pos: index, keyword: "do", header, body }))];
 }
 
 function braceSpans(code) {
@@ -310,7 +394,22 @@ function braceSpans(code) {
   return spans;
 }
 
+/** What stands before the `(...)` that ends right before `pos`, else nothing. */
+const headBefore = (code, pos) => {
+  const close = skipSpaceBack(code, pos - 1);
+  return code[close] === ")" ? code.slice(0, matchingOpen(code, close)).slice(-20) : "";
+};
+
+/** Whether the block in `span` runs whenever the code around it does. A `catch` may swallow what its `try` checks. */
+function isPlainBlock(code, { start, end }) {
+  const last = skipSpaceBack(code, start - 1);
+  if (last < 0 || /[;{}]/.test(code[last])) return true;
+  const word = code.slice(Math.max(0, last - 20), last + 1).match(/(?<![\w$.])(?:try|finally)$/)?.[0];
+  return word === "finally" || (word === "try" && !matchAt(/catch\b/y, code, skipSpace(code, end)));
+}
+
 const holds = (span, pos) => pos >= span.start && pos < span.end;
+const contains = (outer, inner) => outer.start <= inner.start && outer.end >= inner.end;
 const innermost = (spans, pos) => spans.reduce((best, span) => (holds(span, pos) && (!best || span.start > best.start) ? span : best), null);
 
 export const at = pos => ({ start: pos, end: pos + 1 });
@@ -319,11 +418,15 @@ export const at = pos => ({ start: pos, end: pos + 1 });
 export function readFlow(masked) {
   const code = masked.codeOnly;
   const functions = functionSpans(code);
-  const tests = testSpans(masked);
+  const tests = testSpans(masked, functions);
   const ifs = ifStatements(code);
   const loops = loopStatements(code);
   const braces = braceSpans(code);
-  const exits = [...code.matchAll(/(?<![\w$.])(return|throw|continue|break)\b(?!\s*:)/g)].map(match => ({ pos: match.index, word: match[1] }));
+  const switches = braces.filter(({ start }) => /\bswitch\s*$/.test(headBefore(code, start)));
+  // `end` is where a `return` is done with its value.
+  const exits = [...code.matchAll(/(?<![\w$.])(return|throw|continue|break)\b(?!\s*:)/g)].map(({ index: pos, 1: word }) => ({
+    pos, word, end: word === "return" ? expressionEnd(code, pos) : pos,
+  }));
   const file = { start: 0, end: code.length };
   // A test's argument list, or a helper's own span.
   const blocks = [...tests, ...functions.filter(({ call, invoked }) => call === null && !invoked)];
@@ -339,19 +442,24 @@ export function readFlow(masked) {
 
   /** Whether `&&`, `||`, `??` or `? :` before `pos`, in a statement that does not hold `within`, may skip it. */
   const shortCircuited = (pos, within) => {
+    // After a `,`, what stands before it in the same brackets decides nothing.
+    let separate = false;
     for (let i = pos - 1; i >= 0; i--) {
       const ch = code[i];
-      if (/[)\]]/.test(ch)) i = matchingOpen(code, i);
-      else if (ch === "}") {
-        if (/[\w$]/.test(code[skipSpace(code, i + 1)] ?? "")) return false;
-        i = matchingOpen(code, i);
-      } else if (/[([]/.test(ch)) {
+      const next = skipSpace(code, i + 1);
+      if (/[)\]]/.test(ch) || (ch === "}" && !/[\w$]/.test(code[next] ?? ""))) i = matchingOpen(code, i);
+      else if (ch === ">") i = anglesStart(code, i) ?? i;
+      else if (/[([]/.test(ch)) {
         if (i <= within.start && findMatchingClose(code, i) >= within.start) return false;
-      } else if (ch === "{") {
-        const fn = functions.find(({ body }) => body === i);
-        if (!fn || (fn.start <= within.start && fn.end >= within.end)) return false;
+        separate = false;
+      } else if (/[{};]/.test(ch) || (ch === "\n" && completes(code, 0, i))) {
+        // The start of a statement: go on before the function that holds it.
+        const fn = innermost(functions.filter(each => holds(each, next)), i);
+        if (!fn || contains(fn, within)) return false;
         i = fn.start;
-      } else if (ch === ";" || (ch === "\n" && completes(code, 0, i))) return false;
+        separate = false;
+      } else if (ch === ",") separate = true;
+      else if (separate) continue;
       else if ((ch === "&" && code[i - 1] === "&") || (ch === "|" && code[i - 1] === "|")) return true;
       else if (ch === "?" && !/^\.(?!\d)/.test(code.slice(i + 1, i + 3))) return true;
     }
@@ -363,20 +471,26 @@ export function readFlow(masked) {
    * that holds `pos` but not `within` may skip it. `runs(loop)` tells a loop that always runs.
    */
   const unconditional = (pos, within, runs = () => false) => {
-    const apart = span => holds(span, pos) && !(span.start <= within.start && span.end >= within.end);
+    const apart = span => holds(span, pos) && !contains(span, within);
     const entered = functions.filter(apart);
     if (!entered.every(fn => fn.runs || runs(fn))) return false;
     if (ifs.some(({ body, otherwise }) => apart(body) || (otherwise && apart(otherwise)))) return false;
     const around = loops.filter(({ body }) => apart(body));
-    if (!around.every(runs)) return false;
+    if (!around.every(loop => loop.keyword === "do" || runs(loop))) return false;
     const entries = new Set([...entered, ...around.map(({ body }) => ({ body: body.start }))].map(({ body }) => body));
-    if (braces.some(span => apart(span) && !entries.has(span.start))) return false;
+    if (braces.some(span => apart(span) && !entries.has(span.start) && !isPlainBlock(code, span))) return false;
     // Another `case` of the same `switch`.
     const shared = innermost(braces.filter(span => holds(span, pos) && holds(span, within.start)), pos);
-    if (shared && /\bswitch\s*$/.test(code.slice(0, code[skipSpaceBack(code, shared.start - 1)] === ")" ? matchingOpen(code, skipSpaceBack(code, shared.start - 1)) : 0).slice(-20))
+    if (switches.includes(shared)
       && topLevel(code, Math.min(pos, within.start), Math.max(pos, within.start), /(?<![\w$.])(?:case|default)\b/y).length) return false;
     return !shortCircuited(pos, within);
   };
 
-  return { code, functions, ifs, loops, exits, braces, holds, blockOf, functionOf, unconditional };
+  /** The `return`, `break` and `continue` in `from..to` that may leave the code before it reaches `to`. */
+  const exitsBetween = (from, to) => exits.filter(({ pos, end, word }) => word !== "throw" && pos >= from && end <= to && pos < to
+    && holds(functionOf(pos) ?? file, to)
+    && (word === "return" || ![...loops.map(({ body }) => body), ...(word === "break" ? switches : [])]
+      .some(span => span.start >= from && holds(span, pos) && !holds(span, to))));
+
+  return { code, functions, ifs, loops, exits, braces, holds, blockOf, functionOf, shortCircuited, unconditional, exitsBetween };
 }

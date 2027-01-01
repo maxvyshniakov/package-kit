@@ -10,6 +10,7 @@ import {
   anglesStart,
   at,
   calleeEnd,
+  callOpen,
   expressionEnd,
   matchAt,
   matchingOpen,
@@ -29,7 +30,7 @@ export const CANNOT_FAIL_HINTS = {
 };
 
 // `assert.fail()` is a guard, like `throw`; `console.assert()` fails nothing.
-const ASSERTION = /(?<![\w$])(?<!\b(?:console\s*\.|function)\s*)(?:expect(?:\s*\.\s*(?:soft|poll|element))?|assert(?:\s*\.\s*(?!fail\b)\w+)*)\s*(?:<[^()]*>\s*)?\(/g;
+const ASSERTION = /(?<![\w$])(?<!\b(?:console\s*\.|function)\s*)(?:expect(?:\s*\.\s*(?:soft|poll|element))?|assert(?:\s*\.\s*(?!fail\b)\w+)*)/g;
 const EXPECTED_COUNT = /(?<![\w$])expect\s*\.\s*assertions\s*\(/g;
 const FAIL_CALL = /(?<![\w$.])(?:[\w$]+\s*\.\s*)?fail\s*\(/g;
 // Callbacks for something that may not happen before the test ends.
@@ -70,9 +71,10 @@ function bare(code, { start, end }) {
     start = skipSpace(code, start);
     end = skipSpaceBack(code, end - 1) + 1;
     if (start >= end) return { start, end: start };
-    const cast = topLevel(code, start, end, /(?<=[\s)\]])(?:as|satisfies)\s/y)[0];
+    const cast = topLevel(code, start, end, /(?<=[\s)\]}])(?:as|satisfies)\s/y).at(-1);
     const wait = matchAt(/await\b/y, code, start);
-    if (cast && cast.start > start) end = cast.start;
+    // In `a as number > 0` the cast is only a part.
+    if (cast && cast.start > start && typeEnd(code, cast.end) >= end) end = cast.start;
     else if (wait) start += wait[0].length;
     else if (code[end - 1] === "!") end--;
     else if (code[start] === "(" && findMatchingClose(code, start) === end - 1) { start++; end--; }
@@ -103,10 +105,12 @@ function rewritten(code, key, from, to, contents = false) {
 
 /** What both rules ask about a source: its control flow, its assertions and what they prove. */
 function analyze(masked) {
-  const assertions = [...masked.codeOnly.matchAll(ASSERTION)].map(match => ({ pos: match.index, open: match.index + match[0].length - 1, name: match[0] }));
+  const assertions = [...masked.codeOnly.matchAll(ASSERTION)]
+    .map(({ index: pos, 0: name }) => ({ pos, open: callOpen(masked.codeOnly, pos + name.length), name }))
+    .filter(({ open }) => masked.codeOnly[open] === "(");
   if (!assertions.length) return null;
   const flow = readFlow(masked);
-  const { code, blockOf, functionOf, unconditional } = flow;
+  const { code, blockOf, unconditional, exitsBetween } = flow;
   const context = { ...flow, source: masked.noComments, literals: masked.literals, assertions };
   const fails = [...code.matchAll(FAIL_CALL)].map(match => match.index);
 
@@ -116,10 +120,6 @@ function analyze(masked) {
   /** Whether `span` always throws, or calls `fail()`. */
   context.throws = span => [...flow.exits.filter(({ word }) => word === "throw").map(({ pos }) => pos), ...fails]
     .some(pos => flow.holds(span, pos) && unconditional(pos, span) && blockOf(pos) === blockOf(span.start));
-  /** The `return`, `break` and `continue` in `from..to` that leave the code around `pos`. */
-  context.exitsBetween = (pos, from, to) => flow.exits.filter(exit => exit.word !== "throw" && exit.pos >= from && exit.pos < to
-    && functionOf(exit.pos) === functionOf(pos)
-    && (exit.word === "return" || !flow.loops.some(({ body }) => body.start >= from && flow.holds(body, exit.pos))));
   /** Whether `pos` comes before `target`, in its block, and runs whenever `target` does. */
   context.precedes = (pos, target) => pos < target && blockOf(pos) === blockOf(target) && unconditional(pos, at(target));
 
@@ -127,9 +127,11 @@ function analyze(masked) {
     const count = parseCallArgs(code, pos + text.length - 1)?.args[0];
     const block = blockOf(pos);
     return count && inspect(context, count, pos, "counts").least > 0 && unconditional(pos, block)
-      && !context.exitsBetween(pos, block.start, pos).length;
+      && !exitsBetween(block.start, pos).length;
   }).map(({ index }) => blockOf(index)));
   context.statesCount = pos => counted.has(blockOf(pos));
+  /** What may prove something: the assertions and the `if`s that throw. */
+  context.guards = [...assertions, ...flow.ifs.filter(({ body, chained }) => !chained && context.throws(body))];
   return context;
 }
 
@@ -185,12 +187,17 @@ function literalLength({ code, source }, { start, end }) {
   return length;
 }
 
+const nothingKnown = () => ({
+  least: 0, exact: null, natural: false, object: false, collections: new Map(), counts: new Map(), copied: new Set(),
+});
+
 /**
  * What is known about `span`, a collection or a count (`kind`): how many items it holds at `least`, its `exact` number
  * if known, and the `collections` and `counts` that tell its number once a test has checked one of them, each with the
- * most that a check of it can prove (two items may become one in a Set).
+ * most that a check of it can prove (two items may become one in a Set). `copied` are the keys that a `const` in `span`
+ * was made from, `natural` tells a count that is never negative, and `object` an object literal.
  */
-function inspect(context, span, pos, kind, known = { least: 0, exact: null, collections: new Map(), counts: new Map() }, cap = Infinity, depth = 0) {
+function inspect(context, span, pos, kind, known = nothingKnown(), cap = Infinity, depth = 0) {
   const { code, literals } = context;
   const { start, end } = bare(code, span);
   if (start >= end || depth > 8) return known;
@@ -205,13 +212,18 @@ function inspect(context, span, pos, kind, known = { least: 0, exact: null, coll
   const number = numeric(expression);
   if (number !== null) return holdsItems(number);
   const counted = countedCollection(code, { start, end });
-  if (counted) return again(counted, "collections");
+  if (counted) {
+    known.natural = true;
+    return again(counted, "collections");
+  }
   known[kind].set(keyOf(context, { start, end }), cap);
 
   if (/[[{]/.test(code[start]) && findMatchingClose(code, start) === end - 1) {
     const entries = parseCallArgs(code, start)?.args ?? [];
     const spreads = entries.map(arg => skipSpace(code, arg.start)).map((open, i) => (code.startsWith("...", open) ? { start: open + 3, end: entries[i].end } : null)).filter(Boolean);
     for (const spread of spreads) again(spread);
+    if (spreads.length) known.exact = null;
+    if (code[start] === "{") known.object = true;
     return holdsItems(entries.length - spreads.length, !spreads.length);
   }
   const literal = literals.find(candidate => candidate.start === start && candidate.end === end);
@@ -219,9 +231,20 @@ function inspect(context, span, pos, kind, known = { least: 0, exact: null, coll
   if (/^[\w$]+$/.test(expression)) {
     const initializer = initializerOf(context, expression, pos);
     if (!initializer) return known;
-    again(initializer);
-    // `const seen = []` filled later.
-    if (rewritten(code, expression, initializer.end, code.length, true)) known.exact = null;
+    const source = inspect(context, initializer, pos, kind, nothingKnown(), cap, depth + 1);
+    for (const each of ["collections", "counts"]) {
+      for (const [key, most] of source[each]) {
+        // A copy does not follow what it was made from.
+        if (known[each].has(key) || rewritten(code, key, initializer.end, pos, true)) continue;
+        known[each].set(key, most);
+        known.copied.add(key);
+      }
+    }
+    known.least = Math.max(known.least, source.least);
+    // `const seen = []` may be filled later.
+    known.exact = rewritten(code, expression, initializer.end, code.length, true) ? null : source.exact;
+    known.natural ||= source.natural;
+    known.object ||= source.object;
     return known;
   }
 
@@ -274,11 +297,12 @@ function methodReceiver(code, span, methods) {
 /** The matcher of an `expect(...)` at `open`: `{ actual, name, not, wanted }`. */
 function matcherOf(code, open) {
   const call = parseCallArgs(code, open);
-  const matcher = call?.args.length ? matchAt(/\s*((?:\.\s*\w+\s*)+)\(/y, code, call.end + 1) : null;
-  if (!matcher) return null;
-  const words = matcher[1].match(/\w+/g);
+  const matcher = call?.args.length ? matchAt(/(?:\s*\.\s*\w+)+/y, code, call.end + 1) : null;
+  const wanted = matcher && callOpen(code, call.end + 1 + matcher[0].length);
+  if (code[wanted] !== "(") return null;
+  const words = matcher[0].match(/\w+/g);
   if (words.includes("rejects")) return null;
-  return { actual: call.args[0], name: words.at(-1), not: words.includes("not"), wanted: parseCallArgs(code, call.end + matcher[0].length)?.args[0] ?? null };
+  return { actual: call.args[0], name: words.at(-1), not: words.includes("not"), wanted: parseCallArgs(code, wanted)?.args[0] ?? null };
 }
 
 /**
@@ -309,15 +333,16 @@ function provenBy(context, guard, known, from, to, contents, depth = 0) {
   };
   const valueOf = (span, kind) => {
     const value = inspect(context, span, guard.pos, kind);
-    return { exact: value.exact, least: Math.max(value.least, depth < 3 ? provenBefore(context, value, guard.pos, depth + 1) : 0) };
+    return { ...value, least: Math.max(value.least, depth < 3 ? provenBefore(context, value, guard.pos, depth + 1) : 0) };
   };
   const equals = (span, kind, not) => {
     const { exact, least } = valueOf(span, kind);
     return not ? (exact === 0 ? 1 : 0) : least;
   };
   const compares = (op, span) => {
-    const { exact, least } = valueOf(span, "counts");
-    if (op === ">") return exact === null ? Math.max(1, least + 1) : Math.floor(exact) + 1;
+    const { exact, least, natural } = valueOf(span, "counts");
+    // More than an unknown number may still be negative.
+    if (op === ">") return exact !== null ? Math.floor(exact) + 1 : least > 0 || natural ? least + 1 : 0;
     if (op === ">=" || op === "==") return least;
     return op === "!=" && exact === 0 ? 1 : 0;
   };
@@ -363,6 +388,8 @@ function provenBy(context, guard, known, from, to, contents, depth = 0) {
       const contained = parseCallArgs(code, wanted.start + containing[0].length - 1)?.args[0];
       return contained ? Math.min(1, equals(contained, "collections", false)) : 0;
     }
+    // `{ length: 0 }` matches an empty array; only what runs over the keys of an object learns from one.
+    if (name === "toMatchObject" && valueOf(wanted, "collections").object && !known.collections.has(`Object.keys(${keyOf(context, actual)})`)) return 0;
     if (/^(?:toEqual|toStrictEqual)$/.test(name) || (!not && name === "toMatchObject")) return Math.min(cap, equals(wanted, "collections", not));
     // Every string contains "".
     return !not && /^(?:toContain|toContainEqual)$/.test(name) && !/^(["'`])\1$/.test(keyOf(context, wanted)) ? 1 : 0;
@@ -370,7 +397,7 @@ function provenBy(context, guard, known, from, to, contents, depth = 0) {
 
   const asserted = ({ open, name }) => {
     const args = parseCallArgs(code, open)?.args ?? [];
-    const method = name.match(/(\w+)\s*\($/)?.[1] ?? "";
+    const method = name.match(/\w+$/)[0];
     if (!args.length) return 0;
     if (/^(?:assert|ok)$/.test(method)) return condition(args[0], true);
     const equality = method.match(/^(not)?(deep)?(?:strict)?equal$/i);
@@ -389,12 +416,10 @@ function provenBy(context, guard, known, from, to, contents, depth = 0) {
   return least > 0 && ![...seen].some(key => rewritten(code, key, from, to, contents)) ? least : 0;
 }
 
-const throwingIfs = context => context.ifs.filter(({ body, chained }) => !chained && context.throws(body));
 const guardEnd = ({ code }, guard) => guard.condition?.end ?? findMatchingClose(code, guard.open);
 
 /** How many items of `known` the checks before `pos` prove. */
 function provenBefore(context, known, pos, depth = 0) {
-  context.guards ??= [...context.assertions, ...throwingIfs(context)];
   return Math.max(0, ...context.guards.filter(guard => context.precedes(guard.pos, pos))
     .map(guard => provenBy(context, guard, known, guardEnd(context, guard), pos, false, depth)));
 }
@@ -416,30 +441,39 @@ function collectors(context, { pos, body }) {
   return known;
 }
 
-/** Whether a check after the loop, in its scope and always reached from it, proves that it ran. */
-function provenAfter(context, loop, known) {
+/** Whether a check after the loop, in its scope and always reached from it, proves at least `need` items of `known`. */
+function provenAfter(context, loop, known, need) {
   const { code, blockOf, unconditional, functions, braces, holds } = context;
   const end = loop.body.end;
-  const filled = collectors(context, loop);
-  // What `const taken = [...rows]` was copied from may have grown since, so only what the loop itself names counts.
-  const over = keyOf(context, loop.over);
-  const named = kind => new Map([...known[kind]].filter(([key]) => over.includes(key.replace(/^Object\.\w+\((.*)\)$/s, "$1"))));
-  const direct = { collections: named("collections"), counts: named("counts") };
   return context.guards.some(guard => guard.pos >= end && blockOf(guard.pos) === blockOf(loop.pos)
     && ![...functions, ...braces].some(span => holds(span, loop.pos) && !holds(span, guard.pos))
     && unconditional(guard.pos, at(loop.pos))
-    && !context.exitsBetween(loop.pos, end, guard.pos).length
-    && (provenBy(context, guard, direct, end, guard.pos, true) >= loop.need || provenBy(context, guard, filled, end, guard.pos, true) >= 1));
+    && !context.exitsBetween(end, guard.pos).length
+    && provenBy(context, guard, known, end, guard.pos, true) >= need);
 }
 
 // ---- conditional-assert ----------------------------------------------------
 
-const literalKey = key => (/^(["'`]).*\1$/s.test(key) ? `"${key.slice(1, -1)}"` : key);
-const isLiteral = key => /^(?:"|-?\d|(?:true|false|null|undefined)$)/.test(key);
-const isFalsy = key => /^(?:""|false|null|undefined)$/.test(key) || numeric(key) === 0;
-const isNullish = key => /^(?:null|undefined)$/.test(key);
+/** The `{ value }` of a literal the source spells out, or null. */
+function literalOf({ code, source, literals }, span) {
+  const { start, end } = bare(code, span);
+  const words = { true: true, false: false, null: null, undefined };
+  const word = source.slice(start, end);
+  if (Object.hasOwn(words, word)) return { value: words[word] };
+  const number = numeric(code.slice(start, end));
+  if (number !== null) return { value: number };
+  const quoted = literals.some(literal => literal.start === start && literal.end === end);
+  // An escape may spell the same string in another way.
+  return quoted && !/\$\{|\\/.test(word) ? { value: word.slice(1, -1) } : null;
+}
 
-/** What holds when a condition is `truth`, as `{ key, is, value }` (`is`: truthy, falsy, equal, unequal); null if unclear. */
+/** One side of an equality: its key, and its value when it is a literal. */
+const operand = (context, span) => ({ key: keyOf(context, span), literal: literalOf(context, span) });
+
+/**
+ * What holds when a condition is `truth`, as `{ key, is, to, loose }` (`is`: truthy, falsy, or equal or unequal `to` an
+ * operand, `loose` with `==`); null if unclear.
+ */
 function factsOf(context, span, truth) {
   const { code } = context;
   const part = bare(code, span);
@@ -453,15 +487,15 @@ function factsOf(context, span, truth) {
   }
   const equality = topLevel(code, part.start, part.end, /[=!]==?/y)[0];
   if (equality) {
-    let sides = [{ start: part.start, end: equality.start }, { start: equality.end, end: part.end }].map(side => literalKey(keyOf(context, side)));
-    if (isLiteral(sides[0])) sides = sides.reverse();
-    return [equalFact(sides[0], sides[1], (equality.text[0] === "=") === truth)];
+    let sides = [{ start: part.start, end: equality.start }, { start: equality.end, end: part.end }].map(side => operand(context, side));
+    if (sides[0].literal) sides = sides.reverse();
+    return [equalFact(sides[0].key, sides[1], (equality.text[0] === "=") === truth, equality.text.length === 2)];
   }
   if (code[part.start] === "!") return factsOf(context, { start: part.start + 1, end: part.end }, !truth);
   return [{ key: keyOf(context, part), is: truth ? "truthy" : "falsy", span: part }];
 }
 
-const equalFact = (key, value, equal) => ({ key, is: equal ? "equal" : "unequal", value });
+const equalFact = (key, to, equal, loose = false) => ({ key, is: equal ? "equal" : "unequal", to, loose });
 
 /** What an assertion, or an `if` that throws, proves about the values it checks. */
 function provenFacts(context, guard) {
@@ -469,37 +503,48 @@ function provenFacts(context, guard) {
   if (guard.condition) return factsOf(context, guard.condition, false) ?? [];
   if (!guard.name.startsWith("expect")) {
     const args = parseCallArgs(code, guard.open)?.args ?? [];
-    const method = guard.name.match(/(\w+)\s*\($/)?.[1] ?? "";
+    const method = guard.name.match(/\w+$/)[0];
     if (/^(?:assert|ok)$/.test(method) && args.length) return factsOf(context, args[0], true) ?? [];
     const equality = method.match(/^(not)?(?:deep)?(?:strict)?equal$/i);
-    return equality && args.length > 1 ? equated(context, args[0], literalKey(keyOf(context, args[1])), !equality[1]) : [];
+    return equality && args.length > 1 ? equated(context, args[0], args[1], !equality[1]) : [];
   }
   const matcher = matcherOf(code, guard.open);
   if (!matcher) return [];
   const { actual, name, not, wanted } = matcher;
   const key = keyOf(context, actual);
-  if (wanted && EQUALS.test(name)) return equated(context, actual, literalKey(keyOf(context, wanted)), !not);
+  if (wanted && EQUALS.test(name)) return equated(context, actual, wanted, !not);
   if (name === "toBeTruthy" || name === "toBeFalsy") return factsOf(context, actual, (name === "toBeTruthy") !== not) ?? [];
-  if (name === "toBeNull") return [equalFact(key, "null", !not)];
-  if (name === "toBeUndefined" || name === "toBeDefined") return [equalFact(key, "undefined", (name === "toBeUndefined") !== not)];
+  if (name === "toBeNull") return [equalFact(key, { key: "null", literal: { value: null } }, !not)];
+  if (name === "toBeUndefined" || name === "toBeDefined") return [equalFact(key, { key: "undefined", literal: { value: undefined } }, (name === "toBeUndefined") !== not)];
   if (name === "toBeInstanceOf" && wanted && !not) return [{ key, is: "truthy" }, { key: `${key}instanceof${keyOf(context, wanted)}`, is: "truthy" }];
   return /^(?:toBeInTheDocument|toBeVisible|toBeAttached)$/.test(name) && !not ? [{ key, is: "truthy" }] : [];
 }
 
-function equated(context, actual, value, equal) {
-  const fact = equalFact(keyOf(context, actual), value, equal);
-  return equal && /^(?:true|false)$/.test(value) ? [fact, ...(factsOf(context, actual, value === "true") ?? [])] : [fact];
+function equated(context, actual, wanted, equal) {
+  const to = operand(context, wanted);
+  const fact = equalFact(keyOf(context, actual), to, equal);
+  return equal && typeof to.literal?.value === "boolean" ? [fact, ...(factsOf(context, actual, to.literal.value) ?? [])] : [fact];
 }
 
+// One value of each kind that a check may tell apart.
+const SAMPLES = [undefined, null, false, true, 0, "", Symbol("any other value")];
+
+/** Whether `sample` may be the value that a fact (about a literal, if about equality) describes. */
+function admits({ is, to, loose }, sample) {
+  if (!to) return Boolean(sample) === (is === "truthy");
+  return (loose ? sample == to.literal.value : sample === to.literal.value) === (is === "equal");
+}
+
+/** Whether `need` holds for every value for which `fact` does. */
 function entails(fact, need) {
   if (fact.key !== need.key) return false;
-  const { is, value } = fact;
-  if (need.is === "truthy") return is === "truthy" || (is === "equal" && isLiteral(value) && !isFalsy(value)) || (is === "unequal" && isNullish(value));
-  if (need.is === "falsy") return is === "falsy" || (is === "equal" && isFalsy(value));
-  if (is === need.is && value === need.value) return true;
-  if (need.is === "equal") return false;
-  return (is === "equal" && isLiteral(value) && isLiteral(need.value) && value !== need.value)
-    || (isNullish(need.value) && (is === "truthy" || (is === "unequal" && isNullish(value))));
+  // A DOM query finds an element or null, so `if (el)` after `expect(el).not.toBeNull()` only narrows the type.
+  if (need.is === "truthy" && fact.is === "unequal" && fact.to.literal?.value === null) return true;
+  // `===` implies `==`, and `!=` implies `!==`.
+  if (fact.is === need.is && fact.to?.key === need.to?.key && (fact.loose === need.loose || fact.loose === (fact.is === "unequal"))) return true;
+  const operands = [fact.to, need.to].filter(Boolean);
+  if (operands.some(({ literal }) => !literal)) return false;
+  return [...SAMPLES, ...operands.map(({ literal }) => literal.value)].every(sample => !admits(fact, sample) || admits(need, sample));
 }
 
 /** Whether the checks before the `if` at `pos` prove its `condition`, so that it only narrows a type. */
@@ -509,7 +554,7 @@ function isSettled(context, pos, condition) {
     const needs = factsOf(context, part, true);
     const before = context.guards.filter(guard => context.precedes(guard.pos, pos));
     if (needs?.every(need => before.some(guard => provenFacts(context, guard).some(fact => entails(fact, need))
-      && !rewritten(code, need.key, guardEnd(context, guard), pos)))) return true;
+      && ![need.key, need.to?.key ?? ""].some(key => rewritten(code, key, guardEnd(context, guard), pos))))) return true;
     // `items.length`, `items.length > 1`
     const compared = topLevel(code, part.start, part.end, COMPARISON)[0];
     const counted = { start: part.start, end: compared?.start ?? part.end };
@@ -520,15 +565,22 @@ function isSettled(context, pos, condition) {
   });
 }
 
-/** The branches of the chain that starts at `head`, up to its `else` or a branch that is certain to be taken. */
+/**
+ * The chain that starts at `head`: `all` its branches, and the `branches` up to its `else` or one that is certain to be
+ * taken. Without either of these it is not `complete`.
+ */
 function chainOf(context, head) {
-  const branches = [];
+  const all = [];
+  let taken = null;
   for (let next = head; ;) {
-    branches.push({ pos: next.pos, condition: next.condition, span: next.body });
-    if (isSettled(context, next.pos, next.condition)) return { branches, complete: true };
-    if (!next.otherwise) return { branches, complete: false, end: next.body.end };
+    all.push({ pos: next.pos, condition: next.condition, span: next.body });
+    if (!taken && isSettled(context, next.pos, next.condition)) taken = [...all];
+    if (!next.otherwise) return { all, branches: taken ?? all, complete: taken !== null, end: next.body.end };
     const inner = context.ifs.find(({ pos }) => pos === next.otherwise.start);
-    if (!inner) return { branches: [...branches, { pos: next.pos, condition: next.condition, span: next.otherwise }], complete: true };
+    if (!inner) {
+      all.push({ pos: next.pos, condition: next.condition, span: next.otherwise });
+      return { all, branches: taken ?? all, complete: true, end: next.otherwise.end };
+    }
     next = inner;
   }
 }
@@ -536,11 +588,15 @@ function chainOf(context, head) {
 export function conditionalAssertFindings(text, masked = maskJs(text)) {
   const context = analyze(masked);
   if (!context) return [];
-  const { code, ifs, loops, functions, holds, blockOf, functionOf, unconditional } = context;
-  context.guards ??= [...context.assertions, ...throwingIfs(context)];
+  const { code, ifs, loops, functions, holds, blockOf, functionOf, shortCircuited, unconditional } = context;
 
   const deferred = pos => functions.some(fn => holds(fn, pos) && fn.call !== null && !fn.runs && DEFERS.test(code.slice(0, calleeEnd(code, fn.call)).slice(-40)));
-  const asserts = ({ span }) => context.assertions.some(({ pos }) => holds(span, pos) && blockOf(pos) === blockOf(span.start) && !deferred(pos));
+  /** Whether the branch asserts unless an inner `if` or loop, which is judged on its own, skips it. */
+  const asserts = ({ span }) => context.assertions.some(({ pos }) => holds(span, pos) && blockOf(pos) === blockOf(span.start) && !deferred(pos)
+    && !shortCircuited(pos, span) && reached(span.start, pos));
+  /** Whether every exit in `from..pos` comes with an assertion of its own. */
+  const reached = (from, pos) => context.exitsBetween(from, pos).every(exit => [...chains.values()].some(({ branches }) => (
+    branches.some(branch => branch.pos >= from && holds(branch.span, exit.pos) && asserts(branch)))));
   const leaves = ({ pos, span }) => context.exits.some(exit => exit.word !== "break" && holds(span, exit.pos)
     && functionOf(exit.pos) === functionOf(pos) && unconditional(exit.pos, span));
   const chains = new Map(ifs.filter(({ chained }) => !chained).map(head => [head, chainOf(context, head)]));
@@ -555,17 +611,14 @@ export function conditionalAssertFindings(text, masked = maskJs(text)) {
   const assertsAfter = ({ pos: head }, end) => {
     const scopes = [enclosingScope(code, head), ...functions, ...loops.map(({ body }) => body), ...ifs.flatMap(({ body, otherwise }) => [body, otherwise ?? body])];
     const limit = Math.min(...scopes.filter(span => holds(span, head)).map(span => span.end));
-    const certain = pos => pos >= end && pos < limit && blockOf(pos) === blockOf(head) && unconditional(pos, at(head), runs)
-      // A `return` on the way must come with an assertion of its own.
-      && context.exitsBetween(head, end, pos).every(exit => [...chains.values()].some(({ branches }) => (
-        branches.some(branch => branch.pos >= end && holds(branch.span, exit.pos) && asserts(branch)))));
+    const certain = pos => pos >= end && pos < limit && blockOf(pos) === blockOf(head) && unconditional(pos, at(head), runs) && reached(end, pos);
     return context.assertions.some(({ pos }) => certain(pos)) || [...chains].some(([{ pos }, chain]) => isComplete(chain) && certain(pos));
   };
 
   const found = [];
   for (const [head, chain] of chains) {
-    const { branches, complete, end } = chain;
-    if (!branches.some(({ span }) => context.asserts(head.pos, span) && !context.throws(span))) continue;
+    const { all, branches, complete, end } = chain;
+    if (!all.some(({ span }) => context.asserts(head.pos, span) && !context.throws(span))) continue;
     if (context.statesCount(head.pos) || isComplete(chain)) continue;
     // `if (a) { expect(...); return; } expect(...)`: what follows is the else branch.
     if (!complete && branches.every(branch => context.throws(branch.span) || asserts(branch) === leaves(branch)) && assertsAfter(head, end)) continue;
@@ -617,47 +670,55 @@ function withoutOffset(code, span) {
 }
 
 /**
- * What a loop runs over: the collection of a `for...of` or `for...in`, or the count that an index loop compares with,
- * and how many items it needs to run once (`need`); null for any other loop.
+ * What a loop needs to run once, as `{ kind, over, need }`: `need` items of `over`, the collection of a `for...of` or
+ * `for...in`, or the larger side of each comparison of an index loop as it starts; null for any other loop.
  */
 function iterated(context, pos, header) {
   const { code } = context;
   const parts = splitTop(code, header.start, header.end, /;/y);
   if (parts.length === 1) {
     const of = topLevel(code, header.start, header.end, /(?<=[\s\]}])(?:of|in)(?![\w$])/y)[0];
-    return of ? { kind: "collections", over: { start: of.end, end: header.end }, need: 1, keys: of.text === "in" } : null;
+    return of ? [{ kind: "collections", over: { start: of.end, end: header.end }, need: 1, keys: of.text === "in" }] : null;
   }
   const initials = new Map();
   for (const part of splitTop(code, parts[0].start, parts[0].end, /,/y)) {
     const assign = matchAt(/\s*(?:(?:let|const|var)\s+)?([\w$]+)\s*(?::\s*number\s*)?=/y, code, part.start);
     if (assign) initials.set(assign[1], { start: part.start + assign[0].length, end: part.end });
   }
-  const resolve = span => initials.get(code.slice(span.start, span.end).trim()) ?? span;
   const step = code.slice(parts[2]?.start ?? header.end, header.end).match(/([\w$]+)\s*(?:\+\+|--|[-+*/]=)|(?:\+\+|--)\s*([\w$]+)/);
   const index = step?.[1] ?? step?.[2];
-  for (const part of splitTop(code, parts[1].start, parts[1].end, /&&/y)) {
+  // `let i = 0; for (; i < n; i++)`
+  const declared = index && !initials.has(index) ? initializerOf(context, index, pos, /^(?:const|let|var)$/) : null;
+  if (declared && !rewritten(code, index, declared.end, pos)) initials.set(index, declared);
+  /** `len - 1` of `let i = 0, len = items.length` as the span of `items.length` and -1. */
+  const atStart = ({ over, offset }, depth = 0) => {
+    const initial = depth < initials.size ? initials.get(code.slice(over.start, over.end)) : null;
+    if (!initial) return { over, offset };
+    const inner = atStart(withoutOffset(code, initial), depth + 1);
+    return { over: inner.over, offset: inner.offset + offset };
+  };
+
+  let indexed = false;
+  const needs = splitTop(code, parts[1].start, parts[1].end, /&&/y).map(part => {
+    const unprovable = { kind: "counts", over: part, need: Infinity };
     const compared = topLevel(code, part.start, part.end, /<=?|>=?|!==?/y)[0];
-    if (!compared) continue;
-    const sides = [{ start: part.start, end: compared.start }, { start: compared.end, end: part.end }];
-    const names = sides.map(side => code.slice(side.start, side.end).trim());
-    const flipped = names[0] !== index && names[1] === index;
-    const variable = names[flipped ? 1 : 0];
-    if (!/^[\w$]+$/.test(variable)) continue;
-    const op = flipped ? FLIPPED[compared.text] ?? compared.text : compared.text;
-    const limit = sides[flipped ? 0 : 1];
-    const initial = initials.get(variable);
-    // A countdown runs when it starts high enough.
-    const down = op[0] === ">";
-    if (down && !initial) return null;
-    const { over, offset } = withoutOffset(code, resolve(down ? initial : limit));
-    const other = down ? limit : initial;
-    const from = other ? inspect(context, other, pos, "counts").exact : 0;
-    const need = /^[<>]=$/.test(op) ? Math.ceil((from ?? 0) - offset) : Math.floor((from ?? 0) - offset) + 1;
-    // `i <= items.length` from 0 always runs; an unknown start or number may be anything.
-    const bounded = from !== null && (countedCollection(code, over) || inspect(context, over, pos, "counts").exact !== null);
-    return { kind: "counts", over, need: bounded ? need : Math.max(1, need) };
-  }
-  return null;
+    if (!compared) return unprovable;
+    const sides = [{ start: part.start, end: compared.start }, { start: compared.end, end: part.end }].map(side => withoutOffset(code, side));
+    const [left, right] = sides.map(({ over }) => code.slice(over.start, over.end));
+    if (!/^[\w$]+$/.test(left) && right !== index) return unprovable;
+    indexed = true;
+    // `i !== n` holds when one is larger; the index starts as the smaller one, unless it counts down.
+    const down = compared.text[0] === ">" || (compared.text[0] === "!" && /--|-=/.test(step?.[0] ?? "") === (left === index));
+    const [small, large] = (down ? sides.reverse() : sides).map(side => atStart(side));
+    const { exact } = inspect(context, small.over, pos, "counts");
+    if (exact === null) return unprovable;
+    const gap = exact + small.offset - large.offset;
+    const need = /^[<>]=$/.test(compared.text) ? Math.ceil(gap) : Math.floor(gap) + 1;
+    // `i <= items.length` from 0 always runs; an unknown number may be anything.
+    const value = inspect(context, large.over, pos, "counts");
+    return { kind: "counts", over: large.over, need: value.natural || value.exact !== null ? need : Math.max(1, need) };
+  });
+  return indexed ? needs : null;
 }
 
 function assertingLoops(context) {
@@ -665,19 +726,19 @@ function assertingLoops(context) {
   const found = [];
   for (const { pos, keyword, header, body } of context.loops) {
     if (keyword !== "for" || !context.asserts(pos, body)) continue;
-    const over = iterated(context, pos, header);
-    if (over) found.push({ pos, ...over, body, headEnd: header.end + 1 });
+    const needs = iterated(context, pos, header);
+    if (needs) found.push({ pos, start: pos, needs, body, headEnd: header.end + 1 });
   }
   for (const match of code.matchAll(/\??\.\s*forEach\s*\(/g)) {
     const open = match.index + match[0].length - 1;
     const end = findMatchingClose(code, open) + 1;
     if (!context.asserts(match.index, { start: open, end })) continue;
     const callback = context.functions.find(({ call }) => call === open);
+    const over = { start: receiverStart(context, match.index), end: match.index };
     found.push({
       pos: match.index,
-      kind: "collections",
-      over: { start: receiverStart(context, match.index), end: match.index },
-      need: 1,
+      start: over.start,
+      needs: [{ kind: "collections", over, need: 1 }],
       body: { start: callback?.body ?? open, end },
       headEnd: open + 1,
     });
@@ -687,9 +748,15 @@ function assertingLoops(context) {
 
 /** Whether the loop runs at least once in every passing test. */
 function alwaysRuns(context, loop) {
-  const known = inspect(context, loop.over, loop.pos, loop.kind);
-  if (loop.keys) addObjectViews(known, keyOf(context, loop.over));
-  return Math.max(known.least, provenBefore(context, known, loop.pos)) >= loop.need || provenAfter(context, loop, known);
+  return provenAfter(context, loop, collectors(context, loop), 1) || loop.needs.every(({ kind, over, need, keys }) => {
+    const known = inspect(context, over, loop.pos, kind);
+    if (keys) addObjectViews(known, keyOf(context, over));
+    if (known.exact < 0) return known.exact >= need;
+    if (Math.max(known.least, provenBefore(context, known, loop.pos)) >= need) return true;
+    // What `const taken = [...rows]` was copied from may have grown since.
+    const direct = each => new Map([...known[each]].filter(([key]) => !known.copied.has(key)));
+    return provenAfter(context, loop, { collections: direct("collections"), counts: direct("counts") }, need);
+  });
 }
 
 export function unguardedLoopAssertFindings(text, masked = maskJs(text)) {
@@ -699,6 +766,6 @@ export function unguardedLoopAssertFindings(text, masked = maskJs(text)) {
     .filter(loop => !context.statesCount(loop.pos) && !alwaysRuns(context, loop))
     .map(loop => ({
       line: lineAt(text, loop.pos),
-      text: `assertions in a loop that may never run: ${collapseSnippet(text, Math.min(loop.pos, loop.over.start), loop.headEnd)}`,
+      text: `assertions in a loop that may never run: ${collapseSnippet(text, loop.start, loop.headEnd)}`,
     }));
 }

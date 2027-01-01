@@ -473,6 +473,231 @@ test("unguarded-loop-assert accepts a guard after the loop when nothing can come
   });
 });
 
+test("a cast ends where its type ends", () => {
+  const loop = "\nfor (const item of items) expect(item).toBe(1);";
+  judge(loops, {
+    flagged: [
+      "assert.ok(items.length as number === 0);" + loop,
+      "assert.ok(items.length as number > 0 || skip);" + loop,
+      "assert.ok(items.length as boolean ? skip : ready);" + loop,
+    ],
+    allowed: [
+      "assert.ok(items.length as number > 0);" + loop,
+      "assert.ok((items as unknown as Row[]).length > 0);" + loop,
+      "expect(items as unknown as Row[]).toHaveLength(2);" + loop,
+      "const items = [1, 2] as unknown as Map<string, Row>;" + loop,
+    ],
+  });
+  judge(branches, {
+    flagged: ["assert.ok(r.ok as boolean || other);\nif (r.ok) assert.equal(r.value, 1);"],
+    allowed: ["assert.ok(r.ok as unknown as boolean);\nif (r.ok) assert.equal(r.value, 1);"],
+  });
+});
+
+test("conditional-assert tells null, undefined and falsy apart", () => judge(branches, {
+  flagged: [
+    "expect(el).toBeDefined();\nif (el) expect(el.id).toBe(1);",
+    "expect(el).toBeDefined();\nif (el !== null) expect(el.id).toBe(1);",
+    "expect(el).toBeDefined();\nif (el != null) expect(el.id).toBe(1);",
+    "expect(v).not.toBeNull();\nif (v !== undefined) expect(v).toBe(1);",
+    "expect(v).not.toBeNull();\nif (v != null) expect(v).toBe(1);",
+    "assert.ok(v == null);\nif (v === null) assert.equal(w, 1);",
+  ],
+  allowed: [
+    // A DOM query returns an element or null.
+    "expect(el).not.toBeNull();\nif (el) expect(el.id).toBe(1);",
+    "if (el == null) throw new Error();\nif (el) expect(el.id).toBe(1);",
+    "assert.ok(v != null);\nif (v !== undefined) assert.equal(v, 1);",
+    "assert.ok(v != null);\nif (v !== null) assert.equal(v, 1);",
+    "expect(v).toBeNull();\nif (v == null) expect(w).toBe(1);",
+    "expect(v).toBeTruthy();\nif (v != null) expect(v.id).toBe(1);",
+  ],
+}));
+
+test("conditional-assert compares only values the source spells out", () => judge(branches, {
+  flagged: [
+    "expect(r.name).toBe(`${prefix}`);\nif (r.name) expect(r.id).toBe(1);",
+    "expect(r.count).toBe(0 * n);\nif (r.count) expect(r.id).toBe(1);",
+    "expect(r.count).toBe(1 + a);\nif (r.count !== 2) expect(r.id).toBe(1);",
+    "expect(r.count).toBe(2);\nif (r.count !== 2.0) expect(r.id).toBe(1);",
+    'expect(r.name).toBe("a" + b);\nif (r.name !== "c") expect(r.id).toBe(1);',
+    "expect(r.kind).toBe(kind);\nkind = next();\nif (r.kind === kind) expect(r.id).toBe(1);",
+  ],
+  allowed: [
+    "expect(r.count).toBe(2);\nif (r.count === 1 + 1) expect(r.id).toBe(1);",
+    "expect(r.count).toBe(1);\nif (r.count !== 2) expect(r.id).toBe(1);",
+    "expect(r.name).toBe(`a b`);\nif (r.name === 'a b') expect(r.id).toBe(1);",
+    "expect(r.kind).toBe(kind);\nif (r.kind === kind) expect(r.id).toBe(1);",
+  ],
+}));
+
+test("conditional-assert asks that the assertion of a branch always runs in it", () => judge(branches, {
+  flagged: [
+    "if (a) { expect(a).toBe(1); } else { if (skip) return; expect(b).toBe(1); }",
+    "if (b) { if (skip) return; expect(b).toBe(1); return; }\nexpect(c).toBe(1);",
+    "if (a) { expect(a).toBe(1); } else { b && expect(b).toBe(1); }",
+    "if (a) { expect(a).toBe(1); } else b || expect(b).toBe(1);",
+    "if (a) { expect(a).toBe(1); } else { b ? expect(b).toBe(1) : cleanup(); }",
+    "if (a) { expect(a).toBe(1); } else { b && await waitFor(() => { find(); expect(b).toBe(1); }); }",
+    "if (a) { expect(a).toBe(1); } else { b && run<A, B>(expect(b).toBe(1)); }",
+    "if (a) { expect(a).toBe(1); } else { await withServer(async url => { if (skip) return; expect(url).toBe(1); }); }",
+    "if (a) { expect(a).toBe(1); } else { for (const n of [1, 2]) { if (skip) continue; expect(n).toBe(1); } }",
+    'expect(r.ok).toBe(true);\nif (r.ok) { cleanup(); } else { expect(r.error).toBe("bad"); }',
+  ],
+  allowed: [
+    "if (a) { expect(a).toBe(1); } else { await withServer(async url => { expect(url).toBe(1); }); }",
+    "if (a) { expect(a).toBe(1); } else { expect(b).toBe(1); if (skip) return; cleanup(); }",
+    "if (a) { expect(a).toBe(1); } else { if (b) return expect(b).toBe(1); expect(c).toBe(1); }",
+    "if (a) { expect(a).toBe(1); } else { for (const x of xs) { if (x) break; } expect(b).toBe(1); }",
+    "if (a) { expect(a).toBe(1); } else { switch (b) { case 1: run(); break; } expect(b).toBe(1); }",
+    "if (a) { expect(a).toBe(1); } else { ready && run(); expect(b).toBe(1); }",
+    "expect(r.ok).toBe(true);\nif (r.ok) { cleanup(); } else { throw new Error(); }",
+  ],
+}));
+
+test("a subtest of the test context is a test of its own", () => {
+  const nodeTest = (code, context = "t") => `test("works", async ${context} => {\n${code}\n});`;
+  const loop = "for (const item of items) assert.ok(item);";
+  for (const [name, code, expectedLoops, expectedBranches = []] of [
+    ["registered in a loop", nodeTest("for (const name of names) await t.test(name, () => { assert.ok(run(name)); });"), []],
+    ["registered behind an if", nodeTest('if (mac) await t.test("mac", () => { assert.ok(run()); });'), []],
+    ["typed context", nodeTest("for (const name of names) await t.test(name, () => assert.ok(run(name)));", "(t: TestContext)"), []],
+    ["function callback", 'test("works", async function (t) {\n  for (const name of names) await t.test(name, () => assert.ok(run(name)));\n});', []],
+    ["nested", nodeTest('await t.test("a", async sub => {\n  for (const name of names) await sub.test(name, () => assert.ok(run(name)));\n});'), []],
+    ["hooks", nodeTest("for (const name of names) t.after(() => { assert.ok(gone(name)); });"), []],
+    ["a loop inside a subtest", nodeTest(`await t.test("a", () => {\n  ${loop}\n});`), [3]],
+    ["a guard of the outer test", nodeTest(`assert.ok(items.length > 0);\nawait t.test("a", () => {\n  ${loop}\n});`), [4]],
+    ["a count of a subtest", nodeTest('await t.test("a", () => {\n  expect.assertions(1);\n  if (el) expect(el).toBe(1);\n});\nif (el) expect(el).toBe(1);'), [], [6]],
+    ["a count of the outer test", nodeTest('expect.assertions(1);\nawait t.test("a", () => {\n  if (el) expect(el).toBe(1);\n});'), [], [4]],
+    ["another object with a test method", nodeTest("for (const item of items) schema.test(item, v => assert.ok(v));"), [2]],
+    ["a parameter shadowing the context", nodeTest("for (const item of items) each(t => t.test(item, v => assert.ok(v)));"), [2]],
+    ["a table row, not a context", 'it.each(schemas)("works", schema => {\n  for (const item of items) schema.test(item, v => assert.ok(v));\n});', [2]],
+  ]) {
+    assert.deepEqual(loops(code), expectedLoops, name);
+    assert.deepEqual(branches(code), expectedBranches, name);
+  }
+});
+
+test("function types and type arguments are not code", () => {
+  const loop = "\nfor (const item of items) expect(item).toBe(1);";
+  const guard = "expect(items.length).toBeGreaterThan(0);";
+  judge(loops, {
+    flagged: [
+      "assert.ok(getItems<Row>().length >= 0);\nfor (const item of getItems<Row>()) assert.ok(item);",
+      "for (const item of items) expect<() => void>(item).toBe(1);",
+      "for (const item of items) expect<Map<string, (a: A) => B>>(item).toBe(1);",
+    ],
+    allowed: [
+      `await act<() => Promise<void>>(async () => { ${guard} });` + loop,
+      `await waitFor<() => void>(() => { ${guard} });` + loop,
+      `await waitFor<(a: A) => B>(() => ${guard.slice(0, -1)});` + loop,
+      `await waitFor(<T>() => { ${guard} });` + loop,
+      `await waitFor(async <T,>() => { ${guard} });` + loop,
+      `const done: () => void = await waitFor(() => { ${guard} });` + loop,
+      `const { done }: { done: () => void } = await waitFor(() => { ${guard} });` + loop,
+      `await waitFor((done: () => void, next: (a: A) => B) => { ${guard} });` + loop,
+      `await waitFor((done = skip ? a : () => 1) => { ${guard} });` + loop,
+      `type Done = () => void\nawait waitFor(() => { ${guard} })` + loop,
+      `const done = find() as () => void\nawait waitFor(() => { ${guard} })` + loop,
+      "assert.ok(getItems<Row>().length > 0);\nfor (const item of getItems<Row>()) assert.ok(item);",
+      "expect<Row[]>(items).toHaveLength(2);" + loop,
+      "assert.equal<number>(items.length, 2);" + loop,
+      "expect(items).toEqual<Row[]>([1, 2]);" + loop,
+      "const early = before < 10; const wrap = x => (x);\n" + guard + loop,
+    ],
+  });
+  // 20,000 comparisons in one expression: reading on to its end from each `<` would hang here.
+  assert.deepEqual(loops(inTest(`compare(${"a<b, ".repeat(20_000)}c);${loop}`)), [3]);
+});
+
+test("unguarded-loop-assert asks every condition of an index loop to hold at its start", () => {
+  const body = " expect(at(i)).toBe(i);";
+  const some = "expect(items.length).toBeGreaterThan(0);\n";
+  judge(loops, {
+    flagged: [
+      "for (let i = 0; i < 10 && i < items.length; i++)" + body,
+      "for (let i = 0; ready && i < 3; i++)" + body,
+      some + "for (let i = 0; i + 1 < items.length; i++)" + body,
+      some + "for (let i = 0, len = items.length; i < len - 1; i++)" + body,
+      "for (let i = first; i < 5; i++)" + body,
+      "for (let i = 3; i >= min; i--)" + body,
+      some + "for (let i = start; i < items.length; i++)" + body,
+      "let i = 5;\nfor (; i < 3; i++)" + body,
+      "let i = 0;\ni = 5;\nfor (; i < 3; i++)" + body,
+      some + "for (; i < items.length; i++)" + body,
+      "for (let i = -1; i < -3; i++)" + body,
+    ],
+    allowed: [
+      some + "for (let i = 0; i < 10 && i < items.length; i++)" + body,
+      "expect(items.length).toBeGreaterThan(1);\nfor (let i = 0; i + 1 < items.length; i++)" + body,
+      "expect(items).toHaveLength(2);\nfor (let i = 0, len = items.length; i < len - 1; i++)" + body,
+      some + "for (let i = 0; items.length > i; i++)" + body,
+      some + "for (let len = items.length, i = len - 1; i >= 0; i--)" + body,
+      "let i = 0;\nfor (; i < 3; i++)" + body,
+      some + "let i = 0;\nfor (; i < items.length; i++)" + body,
+      "for (let i = -3; i < -1; i++)" + body,
+      "let ran = 0;\nfor (let i = 0; ready && i < 3; i++) { expect(at(i)).toBe(i); ran++; }\nexpect(ran).toBe(3);",
+    ],
+  });
+});
+
+test("unguarded-loop-assert follows a copy only while its source stays the same", () => judge(loops, {
+  flagged: [
+    "const taken = [...rows];\nrows.push(1);\nexpect(rows).toHaveLength(1);\nfor (const row of taken) expect(row).toBe(1);",
+    "const count = rows.length;\nrows = more();\nexpect(rows).toHaveLength(1);\nfor (let i = 0; i < count; i++) expect(i).toBe(1);",
+    "const rowsCopy = [...rows];\nadvance();\nfor (const row of rowsCopy) expect(row).toBe(1);\nexpect(rows).toHaveLength(6);",
+  ],
+  allowed: [
+    "const taken = [...rows];\nexpect(rows).toHaveLength(1);\nfor (const row of taken) expect(row).toBe(1);",
+    "const taken = [...rows];\nfor (const row of taken) expect(row).toBe(1);\nexpect(taken).toHaveLength(6);",
+    "for (const row of rows.map(nameOf)) expect(row).toBe(1);\nexpect(rows).toHaveLength(6);",
+  ],
+}));
+
+test("unguarded-loop-assert trusts only checks that exclude an empty collection", () => {
+  const loop = "\nfor (const item of items) expect(item).toBe(1);";
+  const count = "\nfor (let i = 0; i < count; i++) expect(at(i)).toBe(i);";
+  judge(loops, {
+    flagged: [
+      "expect(items).toMatchObject({ length: 0 });" + loop,
+      "const none = { length: 0 };\nexpect(items).toMatchObject(none);" + loop,
+      "expect(count).toBeGreaterThan(min);" + count,
+      "assert.ok(count > min);" + count,
+      "expect(count).toBeGreaterThan(items.length - 1);" + count,
+    ],
+    allowed: [
+      "expect(items).toMatchObject([{ id: 1 }]);" + loop,
+      "expect(map).toMatchObject({ a: 1 });\nfor (const [k, v] of Object.entries(map)) expect(v).toBe(k);",
+      "expect(count).toBeGreaterThan(items.length);" + count,
+      "const before = items.length;\nitems.push(1);\nexpect(count).toBeGreaterThan(before);" + count,
+      "expect(min).toBeGreaterThan(0);\nexpect(count).toBeGreaterThan(min);" + count,
+    ],
+  });
+});
+
+test("do...while, try...finally and blocks run what they hold", () => {
+  const loop = "for (const item of items) expect(item).toBe(1);";
+  const guard = "expect(items.length).toBeGreaterThan(0);";
+  judge(loops, {
+    flagged: [
+      `try { ${guard} } catch {}\n${loop}`,
+      `do { more(); } while (next())\n${loop}`,
+    ],
+    allowed: [
+      `do { more(); } while (next())\n${guard}\n${loop}`,
+      `do more(); while (next())\n${guard}\n${loop}`,
+      `do { ${guard} } while (next());\n${loop}`,
+      `for (const item of items) do item.next(); while (item.more)\nexpect(done).toBe(true);`,
+      `try { expect.assertions(1); ${loop} } finally { cleanup(); }`,
+      `try { run(); } finally { ${guard} }\n${loop}`,
+      `run();\n{ ${guard} }\n${loop}`,
+    ],
+  });
+  const labelled = state => `test(process.env.LABEL || "works", () => {\n  ${state}\n  if (el) expect(el).toBe(1);\n});`;
+  assert.deepEqual(branches(labelled("expect.assertions(1);")), []);
+  assert.deepEqual(branches(labelled("ready(), skip || expect.assertions(1);")), [3]);
+});
+
 test("the public entry point names, explains and scans the cannot-fail rules", () => {
   assert.deepEqual(CANNOT_FAIL_RULES, ["unguarded-loop-assert", "conditional-assert"]);
   assert.match(CANNOT_FAIL_HINTS["unguarded-loop-assert"], /toBeGreaterThan\(0\)/);
