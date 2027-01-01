@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
 import { launchSafari } from '../src/safari.mjs';
 
 function fake() {
@@ -202,4 +203,19 @@ test('shared Safari lock enforces mutual exclusion, reclaims dead owners and rem
     fromLegacy.release();
     assert.equal(fs.existsSync(lockPath), false);
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('a focus watcher that runs out of file descriptors fails the launch and releases the lock', async () => {
+  const { createSafariSystem } = await import('../src/safari-background/system.mjs');
+  const f = fake();
+  // EMFILE: spawn() returns a child without pipes that emits "error", then "close".
+  const start = () => {
+    const child = Object.assign(new EventEmitter(), { stdout: undefined, stderr: undefined, kill() {} });
+    child.on('error', () => {}); // keeps the unfixed watcher's failure inside this test
+    setImmediate(() => { child.emit('error', Object.assign(new Error('spawn EMFILE'), { code: 'EMFILE' })); child.emit('close', -24, null); });
+    return child;
+  };
+  f.system.watch = createSafariSystem({ start, watcherBinary: () => '/mock' }).watch;
+  await assert.rejects(launchSafari(f.system), { code: 'EMFILE' });
+  assert.deepEqual(f.events.at(-1), ['unlock']);
 });

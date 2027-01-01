@@ -25,7 +25,7 @@ export function nativeAsync(args, { execute = execFile, binary = tool() } = {}) 
     try { resolve(JSON.parse(stdout)); } catch (failure) { reject(failure); }
   }));
 }
-export function createSafariSystem({ exec = execFileSync, native = call, asyncNative = nativeAsync, start = spawn, list = spawnSync, kill = process.kill, sleep = ms => new Promise(resolve => setTimeout(resolve, ms)) } = {}) {
+export function createSafariSystem({ exec = execFileSync, native = call, asyncNative = nativeAsync, start = spawn, watcherBinary = tool, list = spawnSync, kill = process.kill, sleep = ms => new Promise(resolve => setTimeout(resolve, ms)) } = {}) {
  const syncPids = () => new Set((list('pgrep', ['-f', 'Safari Technology Preview.app/Contents/MacOS/SafariSyncService'], { encoding: 'utf8' }).stdout ?? '').split(/\s+/).filter(Boolean));
  return {
   lock: acquireLock, syncPids,
@@ -47,12 +47,13 @@ export function createSafariSystem({ exec = execFileSync, native = call, asyncNa
   pids: () => native('pids'), front: () => native('front'),
   version: () => exec('/usr/libexec/PlistBuddy', ['-c', 'Print :CFBundleShortVersionString', '/Applications/Safari Technology Preview.app/Contents/Info.plist'], { encoding: 'utf8' }).trim(),
   watch(onFront, onError) {
-    const child = start(tool(), ['watch'], { stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = start(watcherBinary(), ['watch'], { stdio: ['ignore', 'pipe', 'pipe'] });
     let pending = '', closed = false, resolveReady, rejectReady;
     const ready = new Promise((resolve, reject) => { resolveReady = resolve; rejectReady = reject; });
     const timer = setTimeout(() => fail(new Error('Safari focus watcher readiness timed out')), 10000);
     const fail = error => { clearTimeout(timer); rejectReady(error); onError(error); };
-    child.stdout.on('data', chunk => { const lines = (pending + chunk).split('\n'); pending = lines.pop(); for (const line of lines) if (line.trim()) { try { const message = JSON.parse(line); if (message.ready) { clearTimeout(timer); resolveReady(); } else onFront(message); } catch (error) { fail(error); } } });
+    // No pipes when the process is out of file descriptors (EMFILE); "error" follows.
+    child.stdout?.on('data', chunk => { const lines = (pending + chunk).split('\n'); pending = lines.pop(); for (const line of lines) if (line.trim()) { try { const message = JSON.parse(line); if (message.ready) { clearTimeout(timer); resolveReady(); } else onFront(message); } catch (error) { fail(error); } } });
     const exited = new Promise(resolve => child.once('close', resolve));
     child.on('error', fail); child.on('exit', () => { if (!closed) fail(new Error('Safari focus watcher exited')); });
     return { ready, async close() { closed = true; clearTimeout(timer); child.kill(); await exited; } };

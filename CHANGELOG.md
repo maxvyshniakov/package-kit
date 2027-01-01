@@ -13,6 +13,7 @@ Versions and release rules: [README.md](README.md#versioning).
 - `release-gate`: the software-compositing probe leaves no timer, DevTools request or connection attempt behind when it ends, retries removing its temporary profile while a process Chromium left behind still writes to it, and never reports a failed removal instead of the reason Chromium failed.
 - `templates/run-leased.mjs`, `shoot` and `release-gate`: a leased command that `spawn` refuses (not a program, arguments and environment too long, out of file descriptors) exits 127 with the reason and removes its signal handlers, instead of crashing and leaving `SIGTERM`, `SIGHUP` and `SIGINT` handled. Run `package-kit migrate --sync` to update a repository's `scripts/run-leased.mjs`; `migrate --check` and `release-gate` fail until then.
 - `shoot` and `release-gate` lease through the shipped `templates/run-leased.mjs` instead of an older copy of it, so a signal or a second event after their command ended no longer matters. Their message when `PACKAGE_KIT_SLOT_WAIT` runs out now starts with `run-leased:`.
+- `safari`: a focus watcher that cannot start because the process is out of file descriptors fails the launch with that reason, instead of a `TypeError` followed by an unhandled rejection.
 
 ## 2.4.0 - 2026-12-30
 
