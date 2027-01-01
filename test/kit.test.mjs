@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import { EventEmitter } from "node:events";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -7,8 +8,8 @@ import test from "node:test";
 
 import { KIT_VERSION, kitIssues, kitReferences, packageManagerIssues, workflowIssues } from "../src/check.mjs";
 import { hookIssues, hookOptions, hookStatus, installHooks, MANAGED_HOOKS, managedHooks, syncHooks } from "../src/hooks.mjs";
-import { leasedCommand, projectName, runLeased, slotLabel } from "../src/lease.mjs";
 import { bunTooOld, BUN_VERSION, resolveToken } from "../src/token.mjs";
+import { leasedCommand, projectName, runLeased, slotLabel } from "../templates/run-leased.mjs";
 import { isolatedGitEnv, kitRoot, tempRepository } from "./fixtures.mjs";
 
 const quietly = fn => {
@@ -150,7 +151,7 @@ test("the kit version is package.json's", () => {
   assert.equal(KIT_VERSION, JSON.parse(fs.readFileSync(path.join(kitRoot, "package.json"), "utf8")).version);
 });
 
-test("internal lease helper leases once, and runs directly without slotfather", () => {
+test("the lease helper leases once, and runs directly without slotfather", () => {
   assert.deepEqual(leasedCommand(2, ["bun", "run", "x"], { env: {}, cwd: "/repo/sid-kit", slotfather: true }), ["slotfather", "run", "-n", "2", "--label", "sid-kit bun run x", "--", "bun", "run", "x"]);
   assert.deepEqual(leasedCommand(2, ["bun"], { env: { SLOTFATHER_LEASE: "outer" }, cwd: "/repo", slotfather: true }), ["bun"]);
   assert.deepEqual(leasedCommand("all", ["bun"], { env: {}, cwd: "/repo", slotfather: false }), ["bun"]);
@@ -176,7 +177,6 @@ test("Bun older than 1.5.0 is refused", () => {
 test("runLeased handles signals before its command starts, and lets go of them when it cannot start", async () => {
   const signals = ["SIGTERM", "SIGHUP", "SIGINT"];
   const before = Object.fromEntries(signals.map(signal => [signal, process.listenerCount(signal)]));
-  const { EventEmitter } = await import("node:events");
   let atSpawn;
   const spawn = () => {
     atSpawn = Object.fromEntries(signals.map(signal => [signal, process.listenerCount(signal) - before[signal]]));
@@ -196,12 +196,43 @@ test("runLeased handles signals before its command starts, and lets go of them w
   for (const signal of signals) assert.equal(process.listenerCount(signal), before[signal], `${signal} listener left behind`);
 });
 
+for (const [failure, start] of [
+  // spawn() throws some codes instead of emitting "error".
+  ...["ENOEXEC", "ENOTDIR", "E2BIG"].map(code => [`spawn throws ${code}`, () => { throw Object.assign(new Error(`spawn ${code}`), { code }); }]),
+  // Out of file descriptors: a child without pipes that emits "error", then "close".
+  ["EMFILE leaves the child without stdin", () => {
+    const child = Object.assign(new EventEmitter(), { stdin: undefined, kill() {} });
+    setImmediate(() => {
+      child.emit("error", Object.assign(new Error("spawn EMFILE"), { code: "EMFILE" }));
+      child.emit("close", -24, null);
+    });
+    return child;
+  }],
+]) {
+  test(`runLeased resolves to 127 and lets go of its signals when ${failure}`, async t => {
+    t.mock.method(console, "error", () => {});
+    const signals = ["SIGTERM", "SIGHUP", "SIGINT"];
+    const before = signals.map(signal => process.listeners(signal));
+    t.after(() => signals.forEach((signal, index) => {
+      for (const listener of process.listeners(signal)) if (!before[index].includes(listener)) process.off(signal, listener);
+    }));
+    let code;
+    try {
+      code = await runLeased(1, ["tool"], { env: { SLOTFATHER_LEASE: "outer" }, input: "text", spawn: start });
+    } catch (error) {
+      code = error;
+    }
+    assert.deepEqual(signals.map(signal => process.listenerCount(signal)), before.map(listeners => listeners.length), "signal listeners left behind");
+    assert.equal(code, 127);
+  });
+}
+
 test("runLeased forwards SIGTERM to its command but not SIGINT, which the command gets from the terminal", { timeout: 20_000 }, async () => {
   const { spawn } = await import("node:child_process");
   const repository = tempRepository({});
   try {
     const log = path.join(repository.root, "signals");
-    const script = `import { runLeased } from ${JSON.stringify(path.join(kitRoot, "src/lease.mjs"))};
+    const script = `import { runLeased } from ${JSON.stringify(path.join(kitRoot, "templates/run-leased.mjs"))};
 const done = runLeased(1, ["sh", "-c", ${JSON.stringify(`trap 'echo INT >> ${log}' INT; trap 'echo TERM >> ${log}; exit 143' TERM; echo ready; while :; do sleep 0.1; done`)}], { env: { ...process.env, SLOTFATHER_LEASE: "outer" } });
 process.once("SIGINT", () => setImmediate(() => console.log("sigint-handled")));
 process.exitCode = await done;`;

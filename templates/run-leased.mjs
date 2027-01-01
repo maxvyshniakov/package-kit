@@ -111,7 +111,7 @@ export function leasedCommand(
 
 /**
  * Runs `command` (argv) under a Slotfather lease when applicable; resolves to
- * the exit code (127 on spawn error such as ENOENT).
+ * the exit code (127 when the command cannot be started).
  */
 export function runLeased(
   slots,
@@ -138,12 +138,6 @@ export function runLeased(
     process.off("SIGHUP", forward);
     process.off("SIGINT", ignore);
   };
-  child = start(file, args, {
-    cwd,
-    env,
-    stdio: [input === undefined ? "inherit" : "pipe", "inherit", "inherit"],
-  });
-  if (input !== undefined) child.stdin.end(input);
   return new Promise(resolve => {
     let settled = false;
     const finish = code => {
@@ -152,10 +146,23 @@ export function runLeased(
       release();
       resolve(code);
     };
-    child.on("error", error => {
+    const notStarted = error => {
       console.error(`${file}: ${error.message}`);
       finish(127);
-    });
+    };
+    // spawn() reports some codes (ENOENT, EACCES) as an "error" event and
+    // throws the others (ENOEXEC, ENOTDIR, E2BIG).
+    try {
+      child = start(file, args, {
+        cwd,
+        env,
+        stdio: [input === undefined ? "inherit" : "pipe", "inherit", "inherit"],
+      });
+    } catch (error) {
+      notStarted(error);
+      return;
+    }
+    child.on("error", notStarted);
     child.on("close", (code, signal) => {
       if (leased && code === WAIT_EXPIRED && slotWait(env)) {
         console.error(
@@ -164,6 +171,8 @@ export function runLeased(
       }
       finish(code ?? 128 + (os.constants.signals[signal] ?? 1));
     });
+    // No stdin when the process is out of file descriptors (EMFILE).
+    if (input !== undefined) child.stdin?.end(input);
   });
 }
 
