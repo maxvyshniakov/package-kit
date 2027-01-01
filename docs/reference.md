@@ -587,7 +587,8 @@ bun run release:publish
 3. when the commit has Playwright: installs pinned Chromium (`bunx playwright install chromium` on macOS so both full
    Chromium and `chrome-headless-shell` are present, `bunx playwright install --no-shell chromium` elsewhere as
    `browser.yml` does), then creates a mirror of Playwright's browsers directory in which every Chromium executable
-   starts the real one with `--disable-gpu`. Every check that starts Playwright's Chromium (Playwright's `launch`,
+   starts the real one with `--disable-gpu` (on macOS also `--use-mock-keychain --password-store=basic`, so no launch
+   asks for the login keychain). Every check that starts Playwright's Chromium (Playwright's `launch`,
    agent-browser behind a repository's wrapper, a check's own `chromium.launch`) runs through it, because the gate
    points `PLAYWRIGHT_BROWSERS_PATH` at the mirror. Before the checks, the gate asks the wrapped Chromium (and on macOS
    the wrapped `chrome-headless-shell` too) via DevTools `SystemInfo.getInfo` and stops unless it reports

@@ -799,6 +799,12 @@ test("softwareChromium installs with headless shell on darwin, probes both binar
     assert.equal(prepared.launches(), 1);
     assert.equal(spawnSync(path.join(prepared.env.PLAYWRIGHT_BROWSERS_PATH, macChromium), ["about:blank"]).status, 0);
     assert.equal(prepared.launches(), 2);
+    // A check's own launch gets the mock keychain too; the switches reported to runners stay the compositing ones.
+    for (const file of [macChromium, macShell]) {
+      const { stdout } = spawnSync(path.join(prepared.env.PLAYWRIGHT_BROWSERS_PATH, file), ["about:blank"], { encoding: "utf8" });
+      assert.deepEqual(stdout.trim().split("\n"), ["--disable-gpu", "--use-mock-keychain", "--password-store=basic", "about:blank"]);
+    }
+    assert.equal(prepared.env.PACKAGE_KIT_CHROMIUM_SWITCHES, "--disable-gpu");
   } finally {
     prepared?.cleanup();
     browsers.cleanup();

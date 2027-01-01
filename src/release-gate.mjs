@@ -27,7 +27,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-import { SOFTWARE_SWITCHES, chromiumHeadlessShellFor, compositingStatus, defaultBrowsersPath, playwrightChromium, shadowBrowsers, softwareCompositing } from "./chromium.mjs";
+import { SOFTWARE_SWITCHES, chromiumHeadlessShellFor, compositingStatus, defaultBrowsersPath, keychainSwitches, playwrightChromium, shadowBrowsers, softwareCompositing } from "./chromium.mjs";
 import { passedRecord, trapSignals, verifyCommands, withCommitWorktree } from "./commit-check.mjs";
 import { cleanEnvironment, commonGitDir, gitResult, gitRunner } from "./git.mjs";
 import { client as githubClient, repositoryOf } from "./github.mjs";
@@ -458,7 +458,8 @@ export async function softwareChromium({
   fs.writeFileSync(log, "");
   const cleanup = () => fs.rmSync(dir, { recursive: true, force: true });
   try {
-    const wrapped = shadowBrowsers(defaultBrowsersPath(env, { platform }), mirror, { switches: SOFTWARE_SWITCHES, log });
+    const switches = [...SOFTWARE_SWITCHES, ...keychainSwitches(platform)];
+    const wrapped = shadowBrowsers(defaultBrowsersPath(env, { platform }), mirror, { switches, log });
     const mirrorEnv = { ...env, PLAYWRIGHT_BROWSERS_PATH: mirror };
     const executable = resolveChromium(worktree, mirrorEnv);
     if (!wrapped.some(({ wrapper }) => wrapper === executable)) throw new Error(`Playwright's Chromium ${executable} is not one the gate wrapped; is it installed?`);

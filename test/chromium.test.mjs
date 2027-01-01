@@ -104,6 +104,7 @@ const fs = require("node:fs");
 const http = require("node:http");
 const path = require("node:path");
 const args = process.argv.slice(2);
+fs.writeFileSync(process.argv[1] + ".args", JSON.stringify(args));
 const profileArg = args.find(a => a.startsWith("--user-data-dir="));
 const profile = profileArg ? profileArg.slice("--user-data-dir=".length) : "";
 if (!args.includes("--no-sandbox")) {
@@ -158,6 +159,24 @@ test("compositingStatus fails fast on signal death without retrying --no-sandbox
       compositingStatus(exe, { platform: "darwin", timeout: 5000 }),
       /Chromium exited (SIGTRAP|1): .*No usable sandbox/,
     );
+  } finally {
+    dir.cleanup();
+  }
+});
+
+test("compositingStatus starts Chromium with a mock keychain on macOS only", async () => {
+  // Without these the probe's Chromium opens "Chromium Safe Storage" in the
+  // login keychain, and macOS asks for the password in the middle of a gate.
+  const keychain = ["--use-mock-keychain", "--password-store=basic"];
+  const dir = tempRepository({ "fake-chrome": fakeChromiumScript });
+  const exe = path.join(dir.root, "fake-chrome");
+  fs.chmodSync(exe, 0o755);
+  try {
+    for (const [platform, expected] of [["darwin", keychain], ["linux", []]]) {
+      await compositingStatus(exe, { platform, timeout: 5000, extraArgs: ["--no-sandbox"] });
+      const args = JSON.parse(fs.readFileSync(`${exe}.args`, "utf8"));
+      assert.deepEqual(args.filter(arg => keychain.includes(arg)), expected, platform);
+    }
   } finally {
     dir.cleanup();
   }

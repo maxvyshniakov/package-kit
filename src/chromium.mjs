@@ -23,6 +23,15 @@ import path from "node:path";
 
 export const SOFTWARE_SWITCHES = ["--disable-gpu"];
 
+/**
+ * Switches that keep Chromium out of the macOS login keychain ("Chromium Safe
+ * Storage"), which otherwise asks for the password. Playwright passes them
+ * itself; a Chromium started any other way needs them.
+ */
+export function keychainSwitches(platform = process.platform) {
+  return platform === "darwin" ? ["--use-mock-keychain", "--password-store=basic"] : [];
+}
+
 /** The directory Playwright installs browsers into. */
 export function defaultBrowsersPath(env = process.env, { platform = process.platform, home = os.homedir() } = {}) {
   if (env.PLAYWRIGHT_BROWSERS_PATH) return env.PLAYWRIGHT_BROWSERS_PATH;
@@ -180,6 +189,7 @@ async function probeCompositing(executable, { timeout = 30_000, platform = proce
   const spawnEnv = baseTmp !== os.tmpdir() ? { ...process.env, TMPDIR: baseTmp } : process.env;
   const args = [
     ...extraArgs,
+    ...keychainSwitches(platform),
     "--headless",
     "--remote-debugging-port=0",
     `--user-data-dir=${profile}`,

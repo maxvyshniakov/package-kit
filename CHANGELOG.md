@@ -4,6 +4,10 @@ Versions and release rules: [README.md](README.md#versioning).
 
 ## Unreleased
 
+### Fixed
+
+- `release-gate`: on macOS, the software-compositing probe and the wrapped Chromium executables start with `--use-mock-keychain --password-store=basic`, so a Chromium started without Playwright does not ask for access to the login keychain ("Chromium Safe Storage").
+
 ## 2.4.0 - 2026-12-30
 
 ### Added
