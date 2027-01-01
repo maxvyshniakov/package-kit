@@ -252,6 +252,20 @@ test("the gate verifies the exact commit in a clean worktree and records a passe
   }
 });
 
+test("the gate checks the version of the Bun its steps run, not of the one on this process's PATH", async () => {
+  const fixture = gateFixture({ bunBody: (log, quote) => `#!/bin/sh
+if [ "$1" = --version ]; then echo 1.4.4; else echo "$*" >> ${quote(log)}; fi
+` });
+  try {
+    const { result, output } = await fixture.gate();
+    assert.equal(result, 1, output);
+    assert.match(output, /release-gate: bun 1\.4\.4 predates 1\.5\.0/);
+    assert.deepEqual(fixture.ran(), []);
+  } finally {
+    fixture.cleanup();
+  }
+});
+
 test("a failed gate records a failed status and no pass", async () => {
   const fixture = gateFixture({ verifyExit: "3" });
   try {
@@ -271,7 +285,10 @@ test("a failed gate records a failed status and no pass", async () => {
 
 test("a step whose command cannot be started fails its leg, and the gate records it", async () => {
   // Not a program: spawn() throws ENOEXEC instead of emitting "error".
-  const fixture = gateFixture({ bunBody: () => "\x7fELF not a program" });
+  // The version check comes first, so the fake answers it and then stops being a program.
+  const fixture = gateFixture({ bunBody: () => `#!/bin/sh
+if [ "$1" = --version ]; then echo 1.5.0; printf '\\177ELF not a program' > "$0"; exit 0; fi
+` });
   try {
     const { result, output } = await fixture.gate();
     assert.equal(result, 1, output);

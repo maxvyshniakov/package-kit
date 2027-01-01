@@ -22,9 +22,10 @@ export function bunTooOld(version) {
     : undefined;
 }
 
-export function localBunVersion() {
+/** The version of the `bun` on `env.PATH`, or undefined when there is none that runs. */
+export function localBunVersion(env = process.env) {
   try {
-    return execFileSync("bun", ["--version"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+    return execFileSync("bun", ["--version"], { env, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
   } catch {
     return undefined;
   }

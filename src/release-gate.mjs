@@ -609,7 +609,7 @@ export async function runReleaseGate(config, args = [], deps = {}) {
   if (await lease(config.release?.slots ?? 1, { env, purpose: "release-gate" })) return process.exitCode;
 
   if (drift.status !== "ok") stderr.write(`release-gate: warning: ${drift.message}.\n`);
-  const bunVersion = localBunVersion();
+  const bunVersion = localBunVersion(env);
   const tooOld = bunTooOld(bunVersion);
   if (tooOld) return fail(`release-gate: ${tooOld}.`);
   const retryCheck = options.rerunFailed
