@@ -216,6 +216,22 @@ test("--init adds a consumer rule to an existing baseline with a reason of its o
   assert.equal(run(repo.root).code, 0);
 });
 
+test("--update keeps the counts and the reason of a consumer rule that is off", t => {
+  const off = { reasons: { "package-override": "Old skin." }, rules: { "package-override": { "src/legacy.css": 1 } } };
+  const repo = repository(t, {
+    "src/legacy.css": ".a { top: 0 !important; }\n",
+    "src/legacy.ts": "console.log(1);\n",
+    [BASELINE]: JSON.stringify({
+      version: 1,
+      reasons: { ...off.reasons, "eslint-disable-reason": "Predates the rule." },
+      rules: { ...off.rules, "eslint-disable-reason": { "src/legacy.ts": 1 } },
+    }),
+  });
+  const update = run(repo.root, ["--update"], { testHygiene: { rules: ["eslint-disable-reason"] } });
+  assert.equal(update.code, 0, update.err);
+  assert.deepEqual(repo.baseline(), { version: 1, reasons: off.reasons, rules: { ...off.rules, "eslint-disable-reason": {} } });
+});
+
 test("consumer rules are opt-in, add to explicit rules, and adopt beside an existing baseline", t => {
   const repo = repository(t, { "src/a.css": ".a { top: 0 !important; }\n" });
   assert.equal(run(repo.root, ["--init"], {}).code, 0);

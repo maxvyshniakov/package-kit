@@ -153,11 +153,12 @@ function doTail(code, start) {
   const body = { start: skipSpace(code, start + 2) };
   body.end = statementEnd(code, body.start);
   const pos = skipSpace(code, body.end);
-  const open = matchAt(/while\s*\(/y, code, pos);
-  if (!open) return { pos: null, body, header: { start: pos, end: pos }, end: body.end };
-  const header = { start: pos + open[0].length, end: findMatchingClose(code, pos + open[0].length - 1) };
-  const end = skipSpace(code, header.end + 1);
-  return { pos, body, header, end: code[end] === ";" ? end + 1 : header.end + 1 };
+  const head = matchAt(/while\s*\(/y, code, pos);
+  if (!head) return { pos: null, body, header: { start: pos, end: pos }, end: body.end };
+  const open = pos + head[0].length - 1;
+  const close = findMatchingClose(code, open);
+  const end = skipSpace(code, close + 1);
+  return { pos, body, header: between(open, close), end: code[end] === ";" ? end + 1 : close + 1 };
 }
 
 function elseAt(code, end) {
@@ -355,6 +356,9 @@ function testSpans({ codeOnly: code, literals }, functions) {
 
 // ---- control flow ----------------------------------------------------------
 
+/** What stands between the brackets at `open` and `close`; nothing when the source ends at `open`. */
+const between = (open, close) => ({ start: open + 1, end: Math.max(open + 1, close) });
+
 function ifStatements(code) {
   return [...code.matchAll(/(?<![\w$.])if\s*\(/g)].map(match => {
     const open = match.index + match[0].length - 1;
@@ -365,7 +369,7 @@ function ifStatements(code) {
     const elseStart = at === null ? null : skipSpace(code, at + 4);
     return {
       pos: match.index,
-      condition: { start: open + 1, end: close },
+      condition: between(open, close),
       body: { start, end },
       otherwise: at === null ? null : { start: elseStart, end: statementEnd(code, elseStart) },
       chained: /(?<![\w$.])else\s*$/.test(code.slice(Math.max(0, match.index - 50), match.index)),
@@ -380,7 +384,7 @@ function loopStatements(code) {
     const open = match.index + match[0].length - 1;
     const close = findMatchingClose(code, open);
     const start = skipSpace(code, close + 1);
-    return { pos: match.index, keyword: match[1], header: { start: open + 1, end: close }, body: { start, end: statementEnd(code, start) } };
+    return { pos: match.index, keyword: match[1], header: between(open, close), body: { start, end: statementEnd(code, start) } };
   });
   return [...loops, ...dos.map(({ tail: { header, body }, index }) => ({ pos: index, keyword: "do", header, body }))];
 }
@@ -442,6 +446,8 @@ export function readFlow(masked) {
 
   /** Whether `&&`, `||`, `??` or `? :` before `pos`, in a statement that does not hold `within`, may skip it. */
   const shortCircuited = (pos, within) => {
+    // What may skip `pos` then skips `within` too.
+    if (pos === within.start) return false;
     // After a `,`, what stands before it in the same brackets decides nothing.
     let separate = false;
     for (let i = pos - 1; i >= 0; i--) {

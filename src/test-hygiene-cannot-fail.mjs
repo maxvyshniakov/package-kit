@@ -82,25 +82,43 @@ function bare(code, { start, end }) {
   }
 }
 
-/** An expression as a comparable key: `a?.b!.c` and `a.b.c` name the same thing. Strings and regexes stay as spelled. */
-function keyOf({ code, source, verbatim }, span) {
+/** The spans of a literal that hold text: all of a string, and what is not code in the `${...}` of a template. */
+function literalText(code, { start, end }) {
+  if (code[start] !== "`") return [{ start, end }];
+  const spans = [];
+  let from = start;
+  for (let i = start + 1; i < end; i++) {
+    if (!code.startsWith("${", i)) continue;
+    spans.push({ start: from, end: i + 2 });
+    from = i = findMatchingClose(code, i + 1);
+  }
+  return [...spans, { start: from, end }];
+}
+
+/**
+ * An expression as a comparable key: `a?.b!.c` and `a.b.c` name the same thing. The text of literals stays as spelled.
+ * `context.names` keeps the identifiers of each key for `rewritten`: the key itself no longer tells them from text.
+ */
+function keyOf({ code, source, verbatim, names }, span) {
   const { start, end } = bare(code, span);
   const plain = (from, to) => source.slice(from, to).replace(/\s+/g, "").replace(/\?\./g, ".").replace(/!(?=[.)\]])/g, "");
   let key = "", from = start;
   for (const literal of verbatim) {
-    // One that began earlier is a template around this expression, or around the last literal.
+    // One that began earlier is the text of a template around this expression.
     if (literal.start < from || literal.end > end) continue;
     key += plain(from, literal.start) + source.slice(literal.start, literal.end);
     from = literal.end;
   }
-  return key + plain(from, end);
+  key += plain(from, end);
+  const found = code.slice(start, end).match(/(?<![\w$]|(?<!\.\.)\.\s*)(?!\$\{)[A-Za-z_$][\w$]*/g) ?? [];
+  names.set(key, new Set([...(names.get(key) ?? []), ...found]));
+  return key;
 }
 
-/** Whether `from..to` declares or assigns a variable of `key`, a property of it, or (`contents`) what it holds. */
-function rewritten(code, key, from, to, contents = false) {
+/** Whether `from..to` declares or assigns a variable of `key` (of `keyOf`, or a name), a property of it, or (`contents`) what it holds. */
+function rewritten({ code, names }, key, from, to, contents = false) {
   const between = code.slice(from, to);
-  const names = key.replace(/(["'`])(?:\\.|(?!\1).)*\1/g, "").match(/(?<![\w$.])[A-Za-z_$][\w$]*/g) ?? [];
-  return [...new Set(names)].some(name => {
+  return [...(names.get(key) ?? [key])].some(name => {
     const path = `(?<![\\w$.])${escapeRe(name)}(?:\\s*!?\\.\\s*[\\w$]+|\\[[^\\]]*\\])*`;
     // `name={...}` and `name="..."` are JSX attributes.
     return new RegExp(`${path}\\s*(?:(?:[-+*/%]|\\*\\*|&&|\\|\\||\\?\\?)?=(?![=>{"'])|\\+\\+|--)|(?:\\+\\+|--)\\s*${path}`).test(between)
@@ -119,8 +137,8 @@ function analyze(masked) {
   if (!assertions.length) return null;
   const flow = readFlow(masked);
   const { code, blockOf, unconditional, exitsBetween } = flow;
-  const verbatim = [...masked.literals, ...masked.regexes].sort((a, b) => a.start - b.start);
-  const context = { ...flow, source: masked.noComments, literals: masked.literals, verbatim, assertions, inspected: new Map() };
+  const verbatim = [...masked.literals.flatMap(literal => literalText(code, literal)), ...masked.regexes].sort((a, b) => a.start - b.start);
+  const context = { ...flow, source: masked.noComments, literals: masked.literals, verbatim, names: new Map(), assertions, inspected: new Map() };
   const fails = [...code.matchAll(FAIL_CALL)].map(match => match.index);
 
   /** Whether an assertion of the block around `pos` stands in `span`. */
@@ -247,14 +265,14 @@ function inspect(context, span, pos, kind, known = nothingKnown(), cap = Infinit
     for (const each of ["collections", "counts"]) {
       for (const [key, most] of source[each]) {
         // A copy does not follow what it was made from.
-        if (known[each].has(key) || rewritten(code, key, initializer.end, pos, true)) continue;
+        if (known[each].has(key) || rewritten(context, key, initializer.end, pos, true)) continue;
         known[each].set(key, most);
         known.copied.add(key);
       }
     }
     known.least = Math.max(known.least, source.least);
     // `const seen = []` may be filled later.
-    known.exact = rewritten(code, expression, initializer.end, code.length, true) ? null : source.exact;
+    known.exact = rewritten(context, expression, initializer.end, code.length, true) ? null : source.exact;
     known.natural ||= source.natural;
     known.object ||= source.object;
     return known;
@@ -266,7 +284,7 @@ function inspect(context, span, pos, kind, known = nothingKnown(), cap = Infinit
   const args = parseCallArgs(code, open)?.args ?? [];
   const view = callee.match(/^Object\s*\.\s*(?:entries|keys|values)$/);
   if (view && args.length) {
-    addObjectViews(known, keyOf(context, args[0]), cap);
+    addObjectViews(context, known, keyOf(context, args[0]), cap);
     return again(args[0]);
   }
   const copy = callee.match(/^(?:(?:new\s+)?(Set|Map)|Array\s*\.\s*from)$/);
@@ -284,8 +302,12 @@ function inspect(context, span, pos, kind, known = nothingKnown(), cap = Infinit
   return known;
 }
 
-function addObjectViews(known, object, cap = Infinity) {
-  for (const name of ["entries", "keys", "values"]) known.collections.set(`Object.${name}(${object})`, cap);
+function addObjectViews({ names }, known, object, cap = Infinity) {
+  for (const name of ["entries", "keys", "values"]) {
+    const view = `Object.${name}(${object})`;
+    names.set(view, names.get(object));
+    known.collections.set(view, cap);
+  }
 }
 
 // ---- what a check proves ---------------------------------------------------
@@ -425,7 +447,7 @@ function provenBy(context, guard, known, from, to, contents, depth = 0) {
 
   const matcher = guard.name?.startsWith("expect") ? matcherOf(code, guard.open) : null;
   const least = guard.condition ? condition(guard.condition, false) : matcher ? expected(matcher) : guard.name.startsWith("expect") ? 0 : asserted(guard);
-  return least > 0 && ![...seen].some(key => rewritten(code, key, from, to, contents)) ? least : 0;
+  return least > 0 && ![...seen].some(key => rewritten(context, key, from, to, contents)) ? least : 0;
 }
 
 const guardEnd = ({ code }, guard) => guard.condition?.end ?? findMatchingClose(code, guard.open);
@@ -447,7 +469,7 @@ function collectors(context, { pos, body }) {
   ]) {
     for (const [, name] of inside.matchAll(re)) {
       const initial = initializerOf(context, name, pos, /^(?:const|let|var)$/);
-      if (initial && empty.test(code.slice(initial.start, initial.end).trim()) && !rewritten(code, name, initial.end, pos, true)) known[kind].set(name, 1);
+      if (initial && empty.test(code.slice(initial.start, initial.end).trim()) && !rewritten(context, name, initial.end, pos, true)) known[kind].set(name, 1);
     }
   }
   return known;
@@ -566,7 +588,7 @@ function isSettled(context, pos, condition) {
     const needs = factsOf(context, part, true);
     const before = context.guards.filter(guard => context.precedes(guard.pos, pos));
     if (needs?.every(need => before.some(guard => provenFacts(context, guard).some(fact => entails(fact, need))
-      && ![need.key, need.to?.key ?? ""].some(key => rewritten(code, key, guardEnd(context, guard), pos))))) return true;
+      && ![need.key, ...(need.to ? [need.to.key] : [])].some(key => rewritten(context, key, guardEnd(context, guard), pos))))) return true;
     // `items.length`, `items.length > 1`
     const compared = topLevel(code, part.start, part.end, COMPARISON)[0];
     const counted = { start: part.start, end: compared?.start ?? part.end };
@@ -701,7 +723,7 @@ function iterated(context, pos, header) {
   const index = step?.[1] ?? step?.[2];
   // `let i = 0; for (; i < n; i++)`
   const declared = index && !initials.has(index) ? initializerOf(context, index, pos, /^(?:const|let|var)$/) : null;
-  if (declared && !rewritten(code, index, declared.end, pos)) initials.set(index, declared);
+  if (declared && !rewritten(context, index, declared.end, pos)) initials.set(index, declared);
   /** `len - 1` of `let i = 0, len = items.length` as the span of `items.length` and -1. */
   const atStart = ({ over, offset }, depth = 0) => {
     const initial = depth < initials.size ? initials.get(code.slice(over.start, over.end)) : null;
@@ -762,7 +784,7 @@ function assertingLoops(context) {
 function alwaysRuns(context, loop) {
   return provenAfter(context, loop, collectors(context, loop), 1) || loop.needs.every(({ kind, over, need, keys }) => {
     const known = inspect(context, over, loop.pos, kind);
-    if (keys) addObjectViews(known, keyOf(context, over));
+    if (keys) addObjectViews(context, known, keyOf(context, over));
     if (known.exact < 0) return known.exact >= need;
     if (Math.max(known.least, provenBefore(context, known, loop.pos)) >= need) return true;
     // What `const taken = [...rows]` was copied from may have grown since.

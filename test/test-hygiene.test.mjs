@@ -328,6 +328,7 @@ test("maskJs reads a regex after the header of a braceless statement, and divisi
     ["while (a) /`/y.exec(s);\nb;", "while (a) / /y.exec(s);\nb;"],
     ["for (const a of b(c)) /don't/.test(a); d;", "for (const a of b(c)) /     /.test(a); d;"],
     ["for await (const a of b) /don't/.test(a); d;", "for await (const a of b) /     /.test(a); d;"],
+    ["with (a) /don't/.test(s); b('c');", "with (a) /     /.test(s); b(' ');"],
     ["if /* why */ (a) /* not */ /don't/.test(s); b;", "if           (a)           /     /.test(s); b;"],
     ["if (a) <p>don't</p>;\nb;", "if (a) <p>     </p>;\nb;"],
     ["`${(() => { if (a) /}'/.test(s); })()}`; b;", "`${(() => { if (a) /  /.test(s); })()}`; b;"],
@@ -672,16 +673,17 @@ test("--init adds the counts of newly enabled rules to an existing baseline and 
   write(repo.root, { "test/a.test.mjs": sleepy(3) });
   const red = run(repo.root, [], config);
   assert.equal(red.code, 1);
-  assert.match(red.err, /has no counts for conditional-assert yet; run package-kit test-hygiene --init/);
-  assert.doesNotMatch(red.err, /no counts for [^;]*(?:fixed-sleep|unguarded-loop-assert)/);
+  assert.match(red.err, /has no counts for unguarded-loop-assert, conditional-assert yet; run package-kit test-hygiene --init/);
 
-  // --update records no zero for the new rule, which would keep --init from adding its counts.
-  assert.equal(run(repo.root, ["--update"], config).code, 1);
-  assert.ok(!Object.hasOwn(stored(), "conditional-assert"));
+  // --update records no zero for the new rules, which would keep --init from adding their counts.
+  const update = run(repo.root, ["--update"], config);
+  assert.equal(update.code, 1);
+  assert.match(update.err, /has no counts for unguarded-loop-assert, conditional-assert yet/);
+  assert.deepEqual(Object.keys(stored()), ["fixed-sleep", "timing-assert"]);
 
   const init = run(repo.root, ["--init"], config);
   assert.equal(init.code, 0, init.err);
-  assert.match(init.out, /added conditional-assert to test-hygiene-baseline\.json with 1 findings/);
+  assert.match(init.out, /added unguarded-loop-assert, conditional-assert to test-hygiene-baseline\.json with 1 findings/);
   const adopted = {
     "fixed-sleep": { "test/a.test.mjs": 2 }, "timing-assert": {},
     "unguarded-loop-assert": {}, "conditional-assert": { "test/b.test.mjs": 1 },
@@ -708,18 +710,66 @@ test("--init adds the counts of newly enabled rules to an existing baseline and 
   assert.match(raised.err, /raises conditional-assert for test\/b\.test\.mjs to 2 \(the base has 1\)/);
 });
 
-test("--init adds rules to an existing extraBaseline and keeps the counts of rules that are off", () => {
+test("an existing baseline must hold every rule, also one without findings, so that the base limits it from the start", () => {
+  const repo = repository({ "test/a.test.mjs": "assert.ok(true);\n" });
+  const stored = () => JSON.parse(fs.readFileSync(path.join(repo.root, "test-hygiene-baseline.json"), "utf8"));
+  assert.equal(run(repo.root, ["--init"]).code, 0);
+  repo.commit();
+
+  const config = { testHygiene: { rules: ["fixed-sleep", "timing-assert", "conditional-assert"] } };
+  for (const args of [[], ["--warn-lowered"], ["--update"]]) {
+    const unadopted = run(repo.root, args, config);
+    assert.equal(unadopted.code, 1, args.join());
+    assert.match(unadopted.err, /has no counts for conditional-assert yet; run package-kit test-hygiene --init/);
+    assert.ok(!Object.hasOwn(stored().rules, "conditional-assert"));
+  }
+  assert.equal(run(repo.root, ["--init"], config).code, 0);
+  assert.deepEqual(stored().rules["conditional-assert"], {});
+  assert.equal(run(repo.root, [], config).code, 0);
+  repo.commit();
+
+  write(repo.root, {
+    "test/a.test.mjs": 'test("a", () => { if (a) expect(a).toBe(1); });\n',
+    "test-hygiene-baseline.json": JSON.stringify({ version: 1, rules: { ...stored().rules, "conditional-assert": { "test/a.test.mjs": 1 } } }),
+  });
+  const raised = run(repo.root, ["--base", "HEAD"], config);
+  assert.equal(raised.code, 1);
+  assert.match(raised.err, /raises conditional-assert for test\/a\.test\.mjs to 1 \(the base has 0\)/);
+});
+
+test("a repository without a baseline is told to fix its findings, not to record them", () => {
+  const repo = repository({ "test/a.test.mjs": "assert.ok(true);\n" });
+  assert.equal(run(repo.root).code, 0);
+  write(repo.root, { "test/a.test.mjs": sleepy(1) });
+  for (const args of [[], ["--update"]]) {
+    const red = run(repo.root, args);
+    assert.equal(red.code, 1);
+    assert.match(red.err, /fixed-sleep in test\/a\.test\.mjs: 1 findings, baseline allows 0/);
+    assert.doesNotMatch(red.err, /--init|no counts/);
+    assert.ok(!fs.existsSync(path.join(repo.root, "test-hygiene-baseline.json")), "--update has nothing to lower");
+  }
+});
+
+test("--init and --update keep what a baseline holds for rules that are off", () => {
   const repo = repository({
     "test/b.test.mjs": 'test("b", () => { if (a) expect(b).toBe(1); });\n',
     "extra.json": JSON.stringify({ version: 1, rules: { "classname-split": { "test/b.test.mjs": 4 } } }),
+    "test-hygiene-baseline.json": JSON.stringify({ version: 1, rules: { "timing-assert": { "test/b.test.mjs": 2 }, "fixed-sleep": {} } }),
   });
-  const config = { testHygiene: { rules: ["conditional-assert"], extraBaseline: "extra.json" } };
+  const rules = file => JSON.parse(fs.readFileSync(path.join(repo.root, file), "utf8")).rules;
+  const config = { testHygiene: { rules: ["fixed-sleep", "conditional-assert"], extraBaseline: "extra.json" } };
   const init = run(repo.root, ["--init"], config);
   assert.equal(init.code, 0, init.err);
-  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(repo.root, "extra.json"), "utf8")).rules, {
+  assert.deepEqual(rules("extra.json"), {
     "classname-split": { "test/b.test.mjs": 4 },
     "conditional-assert": { "test/b.test.mjs": 1 },
   });
+
+  write(repo.root, { "test/b.test.mjs": "assert.ok(true);\n" });
+  const update = run(repo.root, ["--update"], config);
+  assert.equal(update.code, 0, update.err);
+  assert.deepEqual(rules("extra.json"), { "classname-split": { "test/b.test.mjs": 4 }, "conditional-assert": {} });
+  assert.deepEqual(rules("test-hygiene-baseline.json"), { "timing-assert": { "test/b.test.mjs": 2 }, "fixed-sleep": {} });
 });
 
 test("--update prints an explicit message when blocked by a raised baseline", () => {

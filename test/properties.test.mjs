@@ -23,7 +23,7 @@ import {
   topLevel,
   typeEnd,
 } from "../src/test-hygiene-flow.mjs";
-import { maskJs } from "../src/test-hygiene-lex.mjs";
+import { findMatchingClose, maskJs } from "../src/test-hygiene-lex.mjs";
 
 const DEFAULT_SEED = 0x5eed1234;
 
@@ -679,14 +679,54 @@ const FLOW_FRAGMENTS = [
   "try {", "} catch {", "} finally {", "expect(x).toBe(1);", "expect(xs.length).toBeGreaterThan(0);", "expect(xs).not.toEqual([]);", "assert.ok(xs.length > 0);",
   "assert.equal(a, 'b c');", "expect.assertions(2);", "xs.forEach(x => {", "xs?.filter(Boolean).forEach((x) =>", "const xs = [1, ...ys];", "const ys = new Set(xs);", "let n = xs.length - 1,",
   "function f<T extends U>(a: T, b?: () => void): a is T {", "type F = (a: string) => void;", "(a as Map<string, () => void>)", "a satisfies T", "x!.y?.z", "f<A, B>(c)", "a < b && c > d",
-  "a ? b : c", "a ?? b", "(", ")", "[", "]", "{", "<", ">", "=>", "=", ",", ":", "?", "!", "|", "&", "...", "async", "await", "as", "extends",
+  "if", "for", "while", "a ? b : c", "a ?? b", "(", ")", "[", "]", "{", "<", ">", "=>", "=", ",", ":", "?", "!", "|", "&", "...", "async", "await", "as", "extends",
 ];
 
 function genFlowSource(rng) {
   const parts = [];
   for (let count = rng.int(1, 25); count > 0; count--) parts.push(rng.pick(FLOW_FRAGMENTS), rng.pick(["", " ", " ", "\n"]));
+  // Heads that the source ends in.
+  if (rng.bool(0.2)) parts.push(rng.pick(["if (", "for (", "for await (", "while (", "do a(); while (", "if (a", "f("]));
   return parts.join("");
 }
+
+/** The `)`, `]` and `}` of `code` with the opening one of each, or null. */
+function bracketPairs(code) {
+  const pairs = new Map();
+  for (const [open, close] of ["()", "[]", "{}"]) {
+    const waiting = [];
+    for (let i = 0; i < code.length; i++) {
+      if (code[i] === open) waiting.push(i);
+      else if (code[i] === close) pairs.set(i, waiting.pop() ?? null);
+    }
+  }
+  return pairs;
+}
+
+const TYPES = ["T", "string[]", "A, B<C>", "() => void", "{ a: B; c: D }", "Map<string, (a: A) => B[]>"];
+const ARGUMENTS = ["", "x", "a, b", "[1, 2], { a, b }", "() => { f(1, 2); }", "g<A, B>(c), d"];
+const ITEMS = ["a", "f(a, b)", "[1, [2, 3]]", "{ a, b: [c, d] }", "g<A, B>(c, d)", "(a, b)", "a.b?.(c, d)", "x => [x, x]", "a < b", ""];
+const spaces = rng => rng.pick(["", " ", "\n  "]);
+
+// A() stands in each; `runs` tells whether what follows the statement implies it ran.
+const AROUND_A = [
+  ...["A();", "{ A(); }", "f(1, A());", "do { A(); } while (c);", "try { A(); } finally { d(); }", "try { d(); } finally { A(); }", "if (A()) d();"].map(code => ({ code, runs: true })),
+  ...[
+    "if (c) { A(); }", "if (c) A();", "if (c) { d(); } else { A(); }", "if (c) d(); else A();", "for (const x of xs) { A(); }", "while (c) A();",
+    "c && A();", "c || A();", "c ?? A();", "c ? d() : A();", "xs.map(() => { A(); });", "switch (c) { case 1: A(); }", "try { A(); } catch { d(); }",
+  ].map(code => ({ code, runs: false })),
+];
+// `leaves`: the exits that may skip what follows the statement. A `throw` fails the test.
+const WITH_EXITS = [
+  { code: "if (c) return;", leaves: ["return"] },
+  { code: "if (c) { return f(1, 2); }", leaves: ["return"] },
+  { code: "for (const x of xs) { if (x) continue; return x; }", leaves: ["return"] },
+  { code: "if (c) { return 1; } else { return 2; }", leaves: ["return", "return"] },
+  { code: "if (c) throw e;", leaves: [] },
+  { code: "xs.map(x => { return x; });", leaves: [] },
+  { code: "while (c) { if (d) break; }", leaves: [] },
+  { code: "switch (c) { case 1: break; }", leaves: [] },
+];
 
 const isSpan = (code, { start, end }) => start >= 0 && start <= end && end <= code.length;
 
@@ -708,15 +748,23 @@ describe("properties: src/test-hygiene-flow.mjs", () => {
           const wrong = positions.filter(pos => chars.test(code[pos]) && !holdsAt(pos));
           assert.deepEqual(wrong, [], `${name} at ${wrong[0]}`);
         };
-        wrongAt("skipSpace", /[^]/, pos => skipSpace(code, pos) >= pos && inSource(skipSpace(code, pos)));
-        wrongAt("skipSpaceBack", /[^]/, pos => skipSpaceBack(code, pos) <= pos && skipSpaceBack(code, pos) >= -1);
+        wrongAt("skipSpace", /[^]/, pos => {
+          const to = skipSpace(code, pos);
+          return to >= pos && /^\s*$/.test(code.slice(pos, to)) && (to === code.length || /\S/.test(code[to]));
+        });
+        wrongAt("skipSpaceBack", /[^]/, pos => {
+          const to = skipSpaceBack(code, pos);
+          return to <= pos && /^\s*$/.test(code.slice(to + 1, pos + 1)) && (to === -1 || /\S/.test(code[to]));
+        });
         wrongAt("expressionEnd", /[^]/, pos => expressionEnd(code, pos) >= pos && inSource(expressionEnd(code, pos)));
         wrongAt("typeEnd", /[^]/, pos => typeEnd(code, pos) >= pos && inSource(typeEnd(code, pos)));
         wrongAt("callOpen", /[^]/, pos => {
           const open = callOpen(code, pos);
           return open === null || (open >= pos && /[(`]/.test(code[open]));
         });
-        wrongAt("matchingOpen", /[)\]}]/, pos => matchingOpen(code, pos) >= 0 && matchingOpen(code, pos) < Math.max(1, pos));
+        const pairs = bracketPairs(code);
+        wrongAt("matchingOpen", /[)\]}]/, pos => matchingOpen(code, pos) === (pairs.get(pos) ?? 0));
+        wrongAt("findMatchingClose", /[)\]}]/, pos => pairs.get(pos) === null || findMatchingClose(code, matchingOpen(code, pos)) === pos);
         wrongAt("calleeEnd", /\(/, pos => calleeEnd(code, pos) >= 0 && calleeEnd(code, pos) <= pos);
         wrongAt("anglesStart", />/, pos => {
           const open = anglesStart(code, pos);
@@ -727,6 +775,85 @@ describe("properties: src/test-hygiene-flow.mjs", () => {
         assert.deepEqual(commas.filter((comma, i) => code[comma.start] !== "," || comma.start < (commas[i - 1]?.end ?? start) || comma.end > end), []);
         const parts = splitTop(code, start, end, /,/y);
         assert.equal(parts.map(part => code.slice(part.start, part.end)).join(","), code.slice(start, end), "the parts make up the whole");
+      },
+    );
+  }));
+
+  it("topLevel and splitTop find the separators outside brackets and type arguments only", () => terminates(() => {
+    forAll(
+      "flow-split",
+      200,
+      rng => ({ before: rng.pick(["", "f(", "a, "]), items: Array.from({ length: rng.int(1, 6) }, () => spaces(rng) + rng.pick(ITEMS) + spaces(rng)) }),
+      ({ before, items }) => {
+        const code = `${before}${items.join(",")}), z`;
+        const end = code.length - "), z".length;
+        const parts = splitTop(code, before.length, end, /,/y);
+        assert.deepEqual(parts.map(part => code.slice(part.start, part.end)), items, code);
+        assert.deepEqual(
+          topLevel(code, before.length, end, /,/y),
+          parts.slice(1).map(({ start }) => ({ start: start - 1, end: start, text: "," })),
+          code,
+        );
+      },
+    );
+  }));
+
+  it("callOpen, calleeEnd and anglesStart agree on where a generic call has its parts", () => terminates(() => {
+    forAll(
+      "flow-calls",
+      200,
+      rng => ({ before: rng.pick(["", "a = ", "b(", "a < b; "]), name: rng.pick(["fn", "a.b", "$x"]), types: rng.pick(TYPES), gap: spaces(rng), args: rng.pick(ARGUMENTS) }),
+      ({ before, name, types, gap, args }) => {
+        const callee = before + name;
+        const angles = `<${types}>`;
+        const code = `${callee}${angles}${gap}(${args}); z`;
+        const open = callee.length + angles.length + gap.length;
+        assert.equal(callOpen(code, callee.length), open, code);
+        assert.equal(calleeEnd(code, open), callee.length, code);
+        assert.equal(anglesStart(code, callee.length + angles.length - 1), callee.length, code);
+        const plain = `${callee}${gap}(${args}); z`;
+        assert.equal(callOpen(plain, callee.length), callee.length + gap.length, plain);
+        assert.equal(calleeEnd(plain, callee.length + gap.length), callee.length, plain);
+        const comparison = `${callee} < b && (${args || "c"}) > d`;
+        assert.equal(callOpen(comparison, callee.length), null, comparison);
+        assert.equal(anglesStart(comparison, comparison.length - 3), null, comparison);
+      },
+    );
+  }));
+
+  it("expressionEnd and typeEnd stop where the expression or type does", () => terminates(() => {
+    forAll(
+      "flow-ends",
+      200,
+      rng => ({
+        expression: rng.pick(ITEMS.filter(Boolean)),
+        after: rng.pick([";", ")", "]", "}", "\nnext()", ", z"]),
+        type: rng.pick(["T", "string[]", "A | B<C>", "() => void", "{ a: B; c: D }", "Map<string, (a: A) => B[]>", "typeof a.b"]),
+        then: rng.pick([" = 1", ";", ")", ", b", " {"]),
+      }),
+      ({ expression, after, type, then }) => {
+        const code = `a = ${expression}${after}`;
+        assert.equal(expressionEnd(code, 4, { comma: true }), 4 + expression.length, code);
+        assert.equal(expressionEnd(code, 4), after === ", z" ? code.length : 4 + expression.length, code);
+        assert.equal(typeEnd(`a: ${type}${then}`, 2), 3 + type.length, type + then);
+      },
+    );
+  }));
+
+  it("readFlow tells what always runs with what follows it, and which exits may skip that", () => terminates(() => {
+    const quiet = rng => Array.from({ length: rng.int(0, 2) }, () => `${rng.pick(QUIET_STATEMENTS)}\n`).join("");
+    forAll(
+      "flow-order",
+      300,
+      rng => ({ around: rng.pick(AROUND_A), exit: rng.pick(WITH_EXITS), quiet: [quiet(rng), quiet(rng), quiet(rng)], open: rng.pick(['it("a", () => {', "function helper() {", "{"]) }),
+      ({ around, exit, quiet: [first, second, third], open }) => {
+        const text = `${open}\n${first}${around.code}\n${second}B();\n${exit.code}\n${third}C();\n}`;
+        const { unconditional, exitsBetween } = readFlow(maskJs(text));
+        const [a, b, c] = ["A()", "B()", "C()"].map(call => text.indexOf(call));
+        assert.equal(unconditional(a, at(b)), around.runs, `A with B: ${text}`);
+        assert.equal(unconditional(b, at(a)), true, `B with A: ${text}`);
+        assert.deepEqual(exitsBetween(a, b), [], text);
+        assert.deepEqual(exitsBetween(b, c).map(({ word }) => word), exit.leaves, text);
       },
     );
   }));
@@ -754,6 +881,7 @@ describe("properties: src/test-hygiene-flow.mjs", () => {
           const [from, to] = pos < other ? [pos, other] : [other, pos];
           return !(pos === code.length || flow.holds(flow.blockOf(pos), pos))
             || typeof flow.unconditional(pos, at(other)) !== "boolean"
+            || (pos < code.length && !flow.unconditional(pos, at(pos)))
             || flow.exitsBetween(from, to).some(exit => exit.pos < from || exit.pos >= to);
         });
         assert.deepEqual(wrong, []);

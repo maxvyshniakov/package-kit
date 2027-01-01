@@ -536,6 +536,37 @@ test("literals that differ only in spaces or punctuation are not the same key", 
   });
 });
 
+test("the code in a template's ${...} is compared as code, its text as spelled", () => {
+  judge(branches, {
+    flagged: ["expect(r.url).toBe(`/a b/${ id }`);\nif (r.url === `/ab/${id}`) expect(r.id).toBe(1);"],
+    allowed: [
+      "expect(r.url).toBe(`/users/${ id }`);\nif (r.url === `/users/${id}`) expect(r.id).toBe(1);",
+      "expect(r.url).toBe(`/${a /* why */}-${ b!.c }/${`x ${ d }`}`);\nif (r.url === `/${a}-${b.c}/${`x ${d}`}`) expect(r.id).toBe(1);",
+    ],
+  });
+  judge(loops, {
+    flagged: ["expect(get(`row ${ id }`).length).toBeGreaterThan(0);\nfor (const x of get(`row${id}`)) expect(x).toBe(1);"],
+    allowed: ["expect(get(`row-${ user?.id }`).length).toBeGreaterThan(0);\nfor (const x of get(`row-${user.id}`)) expect(x).toBe(1);"],
+  });
+});
+
+test("a check proves nothing once a variable among its strings, templates or regexes is reassigned", () => {
+  const calls = [
+    "query(`SELECT *\nFROM t`, x, `ORDER BY\nid`)",
+    "check(/don't/, x, /can't/)",
+    "get(/don't/, x, 'y')",
+    "get(`row-${x}`)",
+    "get(`row-${`a ${ x }`}`)",
+    "get(...x)",
+  ];
+  const settled = change => calls.map(call => `expect(${call}).toBeTruthy();\n${change}\nif (${call}) expect(r.id).toBe(1);`);
+  const filled = change => calls.map(call => `expect(${call}.length).toBeGreaterThan(0);\n${change}\nfor (const item of ${call}) expect(item).toBe(1);`);
+  // Words in the text of a literal name no variable.
+  const unrelated = "row = next(); don = next(); t = next(); FROM = next();";
+  judge(branches, { flagged: settled("x = next();"), allowed: settled(unrelated) });
+  judge(loops, { flagged: filled("x = next();"), allowed: filled(unrelated) });
+});
+
 test("conditional-assert compares only values the source spells out", () => judge(branches, {
   flagged: [
     "expect(r.name).toBe(`${prefix}`);\nif (r.name) expect(r.id).toBe(1);",
