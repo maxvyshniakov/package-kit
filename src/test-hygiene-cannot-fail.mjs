@@ -120,7 +120,7 @@ function analyze(masked) {
   const flow = readFlow(masked);
   const { code, blockOf, unconditional, exitsBetween } = flow;
   const verbatim = [...masked.literals, ...masked.regexes].sort((a, b) => a.start - b.start);
-  const context = { ...flow, source: masked.noComments, literals: masked.literals, verbatim, assertions };
+  const context = { ...flow, source: masked.noComments, literals: masked.literals, verbatim, assertions, inspected: new Map() };
   const fails = [...code.matchAll(FAIL_CALL)].map(match => match.index);
 
   /** Whether an assertion of the block around `pos` stands in `span`. */
@@ -240,7 +240,10 @@ function inspect(context, span, pos, kind, known = nothingKnown(), cap = Infinit
   if (/^[\w$]+$/.test(expression)) {
     const initializer = initializerOf(context, expression, pos);
     if (!initializer) return known;
-    const source = inspect(context, initializer, pos, kind, nothingKnown(), cap, depth + 1);
+    // `[...a, ...a]` asks for `a` twice, and so does each `a` in turn.
+    const question = [initializer.start, pos, kind, cap, depth].join();
+    if (!context.inspected.has(question)) context.inspected.set(question, inspect(context, initializer, pos, kind, nothingKnown(), cap, depth + 1));
+    const source = context.inspected.get(question);
     for (const each of ["collections", "counts"]) {
       for (const [key, most] of source[each]) {
         // A copy does not follow what it was made from.

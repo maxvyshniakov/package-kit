@@ -3,10 +3,26 @@
 // Override the base seed with `SEED=<int> node --test test/properties.test.mjs`.
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import vm from "node:vm";
 
 import { SECTION_NAMES, formatChangelog, parseChangelog } from "../src/changelog.mjs";
 import { createMatcher, globToRegExp, normalizePath } from "../src/glob.mjs";
 import { compareVersions, nextVersion, parseVersion, satisfiesCaret, satisfiesRange } from "../src/semver.mjs";
+import { conditionalAssertFindings, unguardedLoopAssertFindings } from "../src/test-hygiene-cannot-fail.mjs";
+import {
+  anglesStart,
+  at,
+  calleeEnd,
+  callOpen,
+  expressionEnd,
+  matchingOpen,
+  readFlow,
+  skipSpace,
+  skipSpaceBack,
+  splitTop,
+  topLevel,
+  typeEnd,
+} from "../src/test-hygiene-flow.mjs";
 import { maskJs } from "../src/test-hygiene-lex.mjs";
 
 const DEFAULT_SEED = 0x5eed1234;
@@ -645,4 +661,168 @@ describe("properties: src/test-hygiene-lex.mjs", () => {
       }
     });
   });
+});
+
+// ---------------------------------------------------------------------------
+// 6. src/test-hygiene-flow.mjs and src/test-hygiene-cannot-fail.mjs
+// ---------------------------------------------------------------------------
+
+// A backtracking or looping reader would block the process for good: stop it instead. Each run takes milliseconds.
+const DEADLINE_MS = 30_000;
+const terminates = run => vm.runInNewContext("run()", { run }, { timeout: DEADLINE_MS });
+
+const FLOW_FRAGMENTS = [
+  ...JS_FRAGMENTS,
+  'it("a", async () => {', 'test.each([1, 2])("b", n => {', "it.each`a | b`('c', () => {", "describe('d', function () {", "t.test('e', t => {", "});",
+  "if (a)", "if (a && b.c) {", "} else if (!a) {", "else", "for (const x of xs)", "for (const k in o) {", "for (let i = 0; i < xs.length; i++)",
+  "for await (const c of s) {", "while (a)", "do {", "} while (a);", "do", "switch (a) { case 1:", "default:", "break;", "continue;", "return a", "throw new Error('x');",
+  "try {", "} catch {", "} finally {", "expect(x).toBe(1);", "expect(xs.length).toBeGreaterThan(0);", "expect(xs).not.toEqual([]);", "assert.ok(xs.length > 0);",
+  "assert.equal(a, 'b c');", "expect.assertions(2);", "xs.forEach(x => {", "xs?.filter(Boolean).forEach((x) =>", "const xs = [1, ...ys];", "const ys = new Set(xs);", "let n = xs.length - 1,",
+  "function f<T extends U>(a: T, b?: () => void): a is T {", "type F = (a: string) => void;", "(a as Map<string, () => void>)", "a satisfies T", "x!.y?.z", "f<A, B>(c)", "a < b && c > d",
+  "a ? b : c", "a ?? b", "(", ")", "[", "]", "{", "<", ">", "=>", "=", ",", ":", "?", "!", "|", "&", "...", "async", "await", "as", "extends",
+];
+
+function genFlowSource(rng) {
+  const parts = [];
+  for (let count = rng.int(1, 25); count > 0; count--) parts.push(rng.pick(FLOW_FRAGMENTS), rng.pick(["", " ", " ", "\n"]));
+  return parts.join("");
+}
+
+const isSpan = (code, { start, end }) => start >= 0 && start <= end && end <= code.length;
+
+describe("properties: src/test-hygiene-flow.mjs", () => {
+  it("the scan helpers stay in the source and move on from where they start", () => terminates(() => {
+    forAll(
+      "flow-helpers",
+      400,
+      rng => {
+        const text = genFlowSource(rng);
+        const [start, end] = [rng.int(0, text.length), rng.int(0, text.length)].sort((a, b) => a - b);
+        return { text, start, end };
+      },
+      ({ text, start, end }) => {
+        const code = maskJs(text).codeOnly;
+        const inSource = pos => pos >= 0 && pos <= code.length;
+        const positions = Array.from({ length: code.length }, (_, pos) => pos);
+        const wrongAt = (name, chars, holdsAt) => {
+          const wrong = positions.filter(pos => chars.test(code[pos]) && !holdsAt(pos));
+          assert.deepEqual(wrong, [], `${name} at ${wrong[0]}`);
+        };
+        wrongAt("skipSpace", /[^]/, pos => skipSpace(code, pos) >= pos && inSource(skipSpace(code, pos)));
+        wrongAt("skipSpaceBack", /[^]/, pos => skipSpaceBack(code, pos) <= pos && skipSpaceBack(code, pos) >= -1);
+        wrongAt("expressionEnd", /[^]/, pos => expressionEnd(code, pos) >= pos && inSource(expressionEnd(code, pos)));
+        wrongAt("typeEnd", /[^]/, pos => typeEnd(code, pos) >= pos && inSource(typeEnd(code, pos)));
+        wrongAt("callOpen", /[^]/, pos => {
+          const open = callOpen(code, pos);
+          return open === null || (open >= pos && /[(`]/.test(code[open]));
+        });
+        wrongAt("matchingOpen", /[)\]}]/, pos => matchingOpen(code, pos) >= 0 && matchingOpen(code, pos) < Math.max(1, pos));
+        wrongAt("calleeEnd", /\(/, pos => calleeEnd(code, pos) >= 0 && calleeEnd(code, pos) <= pos);
+        wrongAt("anglesStart", />/, pos => {
+          const open = anglesStart(code, pos);
+          return open === null || (open < pos && code[open] === "<");
+        });
+
+        const commas = topLevel(code, start, end, /,/y);
+        assert.deepEqual(commas.filter((comma, i) => code[comma.start] !== "," || comma.start < (commas[i - 1]?.end ?? start) || comma.end > end), []);
+        const parts = splitTop(code, start, end, /,/y);
+        assert.equal(parts.map(part => code.slice(part.start, part.end)).join(","), code.slice(start, end), "the parts make up the whole");
+      },
+    );
+  }));
+
+  it("readFlow gives spans inside the source and answers for any two positions", () => terminates(() => {
+    forAll(
+      "flow-read",
+      400,
+      rng => {
+        const text = genFlowSource(rng);
+        return { text, pairs: Array.from({ length: 10 }, () => [rng.int(0, text.length), rng.int(0, text.length)]) };
+      },
+      ({ text, pairs }) => {
+        const flow = readFlow(maskJs(text));
+        const { code } = flow;
+        const spans = [
+          ...flow.braces,
+          ...flow.functions.flatMap(fn => [fn, fn.params, { start: fn.body, end: fn.end }]),
+          ...flow.ifs.flatMap(({ condition, body, otherwise }) => [condition, body, otherwise ?? body]),
+          ...flow.loops.flatMap(({ header, body }) => [header, body]),
+          ...flow.exits.map(({ pos, end }) => ({ start: pos, end })),
+        ];
+        assert.deepEqual(spans.filter(span => !isSpan(code, span)), []);
+        const wrong = pairs.filter(([pos, other]) => {
+          const [from, to] = pos < other ? [pos, other] : [other, pos];
+          return !(pos === code.length || flow.holds(flow.blockOf(pos), pos))
+            || typeof flow.unconditional(pos, at(other)) !== "boolean"
+            || flow.exitsBetween(from, to).some(exit => exit.pos < from || exit.pos >= to);
+        });
+        assert.deepEqual(wrong, []);
+      },
+    );
+  }));
+});
+
+// Each is one whole statement or comment that asserts nothing and that nothing below it depends on.
+const QUIET_STATEMENTS = [
+  "// it's a `comment` with if (a) {",
+  "/* expect(a).toBe(1);\n } */",
+  "const quote = \"it's {\";",
+  "const template = `a ${[1, 2].map(n => `<${n}>`).join(\"}\")} {`;",
+  "if (quiet) /don't {/.test(name);",
+  "while (quiet()) /`(/.exec(name);",
+  "const ratio = (a + b) / 2 / c;",
+  "const view = <p title=\"a > b\">Don't {count} / 2</p>;",
+  "type Callback = (a: string) => void;",
+  "function quietly<T extends object>(a: T): a is T { return Boolean(a); }",
+];
+const JUDGED = [
+  { body: "for (const row of rows) expect(row).toBe(1);", loops: 1, branches: 0 },
+  { body: "rows.forEach(row => { expect(row).toBe(1); });", loops: 1, branches: 0 },
+  { body: "expect(rows.length).toBeGreaterThan(0);\nfor (const row of rows) expect(row).toBe(1);", loops: 0, branches: 0 },
+  { body: "for (const row of [1, 2]) expect(row).toBe(1);", loops: 0, branches: 0 },
+  { body: "if (row) { expect(row.id).toBe(1); }", loops: 0, branches: 1 },
+  { body: "if (row) expect(row.id).toBe(1); else expect(none).toBe(true);", loops: 0, branches: 0 },
+  { body: 'expect(row.kind).toBe("a b");\nif (row.kind === "a b") expect(row.id).toBe(1);', loops: 0, branches: 0 },
+  { body: 'expect(row.kind).toBe("a b");\nif (row.kind === "ab") expect(row.id).toBe(1);', loops: 0, branches: 1 },
+];
+
+describe("properties: src/test-hygiene-cannot-fail.mjs", () => {
+  it("both rules finish on any source and report lines of it, in order", () => terminates(() => {
+    forAll("cannot-fail-any-source", 500, genFlowSource, text => {
+      const lineCount = text.split("\n").length;
+      for (const rule of [unguardedLoopAssertFindings, conditionalAssertFindings]) {
+        const found = rule(text);
+        assert.deepEqual(found.filter(({ line, text: shown }, i) => line < (found[i - 1]?.line ?? 1) || line > lineCount || !shown || shown.includes("\n")), []);
+        assert.deepEqual(rule(text), found, "the same source gives the same findings");
+      }
+    });
+  }));
+
+  it("the verdict on a test does not depend on the statements around it", () => terminates(() => {
+    const quiet = rng => Array.from({ length: rng.int(0, 4) }, () => rng.pick(QUIET_STATEMENTS)).join("\n");
+    forAll(
+      "cannot-fail-context",
+      300,
+      rng => ({ cases: Array.from({ length: rng.int(1, 4) }, () => ({ before: quiet(rng), inside: quiet(rng), after: quiet(rng), judged: rng.pick(JUDGED) })) }),
+      ({ cases }) => {
+        const text = cases.map(({ before, inside, after, judged }, i) => `${before}\nit("case ${i}", () => {\n${inside}\n${judged.body}\n${after}\n});`).join("\n");
+        const expected = rule => cases.reduce((sum, { judged }) => sum + judged[rule], 0);
+        assert.equal(unguardedLoopAssertFindings(text).length, expected("loops"), text);
+        assert.equal(conditionalAssertFindings(text).length, expected("branches"), text);
+      },
+    );
+  }));
+
+  it("nesting and repetition do not multiply the work", () => terminates(() => {
+    const repeated = [
+      ...["if (a) ", "if (a) { ", "if (a) b(); else ", "do ", "f(", "f<", "() => ", "a < b, ", "<a>", "a ? b : ", "`${", "(a as T<", "!(", "a && "].map(part => part.repeat(150)),
+      `const xs = [${"...xs, ".repeat(64)}];`,
+      `const ys = [${"...xs, ".repeat(64)}];\nconst xs = [${"...ys, ".repeat(64)}];`,
+      Array.from({ length: 40 }, (_, i) => `expect(xs${i}.length).toBe(xs${i + 1}.length);`).join("\n"),
+    ];
+    for (const part of repeated) {
+      const text = `it("a", () => {\nexpect(a).toBe(1);\n${part}\nfor (const x of xs) expect(x).toBe(1);\n});`;
+      assert.ok(Array.isArray(unguardedLoopAssertFindings(text)) && Array.isArray(conditionalAssertFindings(text)), part.slice(0, 40));
+    }
+  }));
 });
