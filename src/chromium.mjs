@@ -197,16 +197,30 @@ async function probeCompositing(executable, { timeout = 30_000, platform = proce
     "--no-default-browser-check",
     "about:blank",
   ];
-  const child = spawn(executable, args, { stdio: ["ignore", "ignore", "pipe"], env: spawnEnv });
   let stderr = "";
-  child.stderr.on("data", chunk => { stderr = (stderr + chunk).slice(-4000); });
-  const exited = new Promise(resolve => child.on("close", resolve));
   const deadline = Date.now() + timeout;
+  let child;
+  let exited;
+  let startError;
   let socket;
   let timer;
   try {
+    // A browser that cannot start reports it as an "error" event (ENOENT,
+    // EACCES) or as a throw (ENOTDIR), depending on the code.
+    child = spawn(executable, args, { stdio: ["ignore", "ignore", "pipe"], env: spawnEnv });
+    exited = new Promise(resolve => {
+      child.on("close", resolve);
+      child.on("error", error => {
+        if (child.pid !== undefined) return;
+        startError = error;
+        resolve();
+      });
+    });
+    // No pipe when the process is out of file descriptors (EMFILE).
+    child.stderr?.on("data", chunk => { stderr = (stderr + chunk).slice(-4000); });
     let port;
     while (!port) {
+      if (startError) throw new Error(`Chromium did not start: ${startError.message}`, { cause: startError });
       if (child.exitCode !== null || child.signalCode !== null) {
         await exited;
         throw new Error(`Chromium exited ${child.exitCode ?? child.signalCode}: ${stderr.trim()}`);
@@ -234,10 +248,12 @@ async function probeCompositing(executable, { timeout = 30_000, platform = proce
   } finally {
     clearTimeout(timer);
     socket?.close();
-    child.kill("SIGTERM");
-    const killer = setTimeout(() => child.kill("SIGKILL"), 5000);
-    await exited;
-    clearTimeout(killer);
+    if (child) {
+      child.kill("SIGTERM");
+      const killer = setTimeout(() => child.kill("SIGKILL"), 5000);
+      await exited;
+      clearTimeout(killer);
+    }
     fs.rmSync(profile, { recursive: true, force: true });
   }
 }

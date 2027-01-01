@@ -593,7 +593,8 @@ bun run release:publish
    points `PLAYWRIGHT_BROWSERS_PATH` at the mirror. Before the checks, the gate asks the wrapped Chromium (and on macOS
    the wrapped `chrome-headless-shell` too) via DevTools `SystemInfo.getInfo` and stops unless it reports
    `gpu_compositing: disabled_software`; on a Mac full Chromium reports `enabled` (Metal) without the switch.
-   `PACKAGE_KIT_CHROMIUM_SWITCHES` names the switches for a runner that starts a browser of its own;
+   `PACKAGE_KIT_CHROMIUM_SWITCHES` names the compositing switch (`--disable-gpu`) for a runner that starts a browser of
+   its own; it leaves out the macOS keychain switches, which such a runner passes itself;
 4. `bun run verify -- --release`;
 5. the browser verification leg (`bun run verify:browser` — with `-- --release` for kit/script verify wrappers — or `release.browser` in `package-kit.config.mjs`). The gate fails if that starts no
    Chromium through the mirror, and fails if the commit declares browser checks but has no Playwright.

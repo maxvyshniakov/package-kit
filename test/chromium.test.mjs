@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 
@@ -179,6 +180,31 @@ test("compositingStatus starts Chromium with a mock keychain on macOS only", asy
     }
   } finally {
     dir.cleanup();
+  }
+});
+
+test("compositingStatus rejects and removes its profile when Chromium cannot be started", async () => {
+  // A TMPDIR of the test's own, so a probe running elsewhere on the machine is
+  // not taken for a leak; short, because the probe swaps a long one for /tmp.
+  const tmp = fs.mkdtempSync(path.join(fs.existsSync("/tmp") ? "/tmp" : os.tmpdir(), "pk-probe-"));
+  const notExecutable = path.join(tmp, "not-executable");
+  fs.writeFileSync(notExecutable, "#!/bin/sh\n", { mode: 0o644 });
+  const before = process.env.TMPDIR;
+  process.env.TMPDIR = tmp;
+  try {
+    for (const [executable, code] of [
+      [path.join(tmp, "missing"), /ENOENT/],
+      [notExecutable, /EACCES/],
+      // spawn() throws this one instead of emitting "error".
+      [path.join(notExecutable, "chrome"), /ENOTDIR/],
+    ]) {
+      await assert.rejects(compositingStatus(executable, { timeout: 1000 }), code);
+      assert.deepEqual(fs.readdirSync(tmp), ["not-executable"], `${code} left a profile behind`);
+    }
+  } finally {
+    if (before === undefined) delete process.env.TMPDIR;
+    else process.env.TMPDIR = before;
+    fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
 
