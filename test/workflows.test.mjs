@@ -512,6 +512,46 @@ test("update-package-kit.yml's pull request says why it was opened: a major bump
   }
 });
 
+/** A reference table row's inputs: each top-level `name` before the first top-level ";", with its parenthesized note. */
+function documentedInputs(cell) {
+  const inputs = new Map();
+  let depth = 0;
+  let current = "";
+  const add = () => {
+    const [, name, note = ""] = /^`([\w-]+)`(.*)$/s.exec(current.trim()) ?? assert.fail(`not an input: ${current}`);
+    inputs.set(name, note);
+    current = "";
+  };
+  for (const char of cell) {
+    if (char === "(") depth++;
+    if (char === ")") depth--;
+    if (depth === 0 && char === ";") break;
+    if (depth === 0 && char === ",") add();
+    else current += char;
+  }
+  add();
+  return inputs;
+}
+
+test("docs/reference.md lists every reusable workflow's inputs, and the defaults it names are theirs", () => {
+  const lines = read(path.join(kitRoot, "docs/reference.md")).split("\n");
+  const rows = lines.slice(lines.indexOf("| Workflow | Inputs |"));
+  for (const workflow of [...reusable, "verified-tree.yml"]) {
+    const file = path.join(workflowsDir, workflow);
+    const parsed = spawnSync("bun", ["-e", `console.log(JSON.stringify(Bun.YAML.parse(await Bun.file(${JSON.stringify(file)}).text())));`], { encoding: "utf8" });
+    assert.equal(parsed.status, 0, parsed.stderr);
+    const { inputs } = JSON.parse(parsed.stdout).on.workflow_call;
+    const row = rows.find(line => line.startsWith(`| \`${workflow}\` |`));
+    const documented = documentedInputs(row.slice(row.indexOf("|", 1) + 1, row.lastIndexOf("|")));
+    assert.deepEqual([...documented.keys()].sort(), Object.keys(inputs).sort(), workflow);
+    for (const [name, { default: value }] of Object.entries(inputs)) {
+      // An input without a note names no default; runner's is given once, below the table.
+      if (value === undefined || value === "" || !documented.get(name)) continue;
+      assert.ok(documented.get(name).includes(String(value)), `${workflow} ${name} defaults to ${value}, documented as ${documented.get(name)}`);
+    }
+  }
+});
+
 // release.yml's callers grant contents: write and packages: write. A new scope
 // there (id-token: write for npm) would fail every caller that does not grant
 // it as its run starts; npmjs.org publishing has its own caller job instead.
