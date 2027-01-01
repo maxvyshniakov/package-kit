@@ -10,6 +10,7 @@ Versions and release rules: [README.md](README.md#versioning).
 
 ### Fixed
 
+- `test-hygiene`: read a regex right after the header of a braceless `if`, `while`, `for` or `with` (`if (a) /don't/.test(b)`) as a regex. It was read as a division, so a quote or backtick in it hid the rest of the line or the file from the extra rules. `maskJs` also returns the spans of `regexes` (#46).
 - `release-gate`: on macOS, the software-compositing probe and the wrapped Chromium executables start with `--use-mock-keychain --password-store=basic`, so a Chromium started without Playwright does not ask for access to the login keychain ("Chromium Safe Storage").
 - `release-gate`: a Chromium that cannot be started (missing or not executable) fails the gate's `software Chromium` leg with the reason, instead of crashing the gate and leaving a `package-kit-chromium-*` directory in the temporary directory.
 - `release-gate`: the software-compositing probe reports every failure to start Chromium as `Chromium did not start: <reason>` with the original error as `cause`, and fails as soon as Chromium exits or closes its DevTools connection, with the exit code and stderr, instead of waiting for the timeout.

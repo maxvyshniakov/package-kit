@@ -4,6 +4,8 @@ const REGEX_KEYWORDS = new Set([
   "return", "case", "in", "of", "typeof", "void", "delete",
   "throw", "new", "yield", "await", "else", "do", "instanceof", "default",
 ]);
+// A statement, not an operator, follows the `(...)` of these.
+const HEADER_KEYWORDS = new Set(["if", "while", "for", "with"]);
 const REGEX_AFTER_PUNCT = new Set(["(", "[", ",", ";", ":", "=", "?", "&", "|", "^", "~", "+", "-", "*", "%"]);
 
 export const escapeRe = value => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -24,7 +26,8 @@ const matchAt = (re, text, index) => { re.lastIndex = index; return re.exec(text
  * Tracks JSX tags, attributes and text on a stack of modes. What looks like a tag but turns out to be a generic
  * or a cast (an unexpected character, no closing tag) is rewound and read as code. A quoted JS string stops at an
  * unescaped `\n`, so a stray quote never blanks the file. Regexes are told from division by the token before:
- * TypeScript non-null assertions (`width! / 2`), postfix `++/--` (`count++ / 2`), and `.keyword / 2` divide.
+ * TypeScript non-null assertions (`width! / 2`), postfix `++/--` (`count++ / 2`), and `.keyword / 2` divide; a `)`
+ * divides unless it closes the header of an `if`, `while`, `for` or `with` (`if (a) /b/.test(c)`).
  */
 export function maskJs(text) {
   const n = text.length;
@@ -34,12 +37,13 @@ export function maskJs(text) {
   const literals = [];
   const regexes = [];
 
-  // Modes: `js` (depth: its open braces), `template` (start), `tag` and `text` (name, start: the tag's `<`).
-  const stack = [{ mode: "js", depth: 0 }];
+  // Modes: `js` (depth: its open braces, parens: whether each open `(` starts a header), `template` (start), `tag` and `text` (name, start: the tag's `<`).
+  const stack = [{ mode: "js", depth: 0, parens: [] }];
   const notTags = new Set();
 
   let canStartRegex = true;
   let prevWasDot = false;
+  let headerNext = false;
   let i = 0;
 
   const blank = ch => (ch === "\n" ? "\n" : " ");
@@ -59,7 +63,7 @@ export function maskJs(text) {
   const otherText = (count = 1) => {
     for (; count > 0 && i < n; count--, i++) { noComments[i] = text[i]; codeOnly[i] = strings[i] = blank(text[i]); }
   };
-  const after = regexMayFollow => { canStartRegex = regexMayFollow; prevWasDot = false; };
+  const after = regexMayFollow => { canStartRegex = regexMayFollow; prevWasDot = false; headerNext = false; };
 
   const skipComment = () => {
     if (text[i] !== "/" || (text[i + 1] !== "/" && text[i + 1] !== "*")) return false;
@@ -68,7 +72,7 @@ export function maskJs(text) {
     comment((close === -1 ? n : close + (block ? 2 : 0)) - i);
     return true;
   };
-  const openJs = () => { stack.push({ mode: "js", depth: 0 }); after(true); };
+  const openJs = () => { stack.push({ mode: "js", depth: 0, parens: [] }); after(true); };
   const openTag = () => {
     const open = notTags.has(i) ? null : matchAt(TAG_OPEN, text, i);
     if (!open) return false;
@@ -196,7 +200,11 @@ export function maskJs(text) {
     if (/[A-Za-z_$]/.test(ch)) {
       const start = i;
       while (i < n && /[\w$]/.test(text[i])) code();
-      after(!prevWasDot && REGEX_KEYWORDS.has(text.slice(start, i)));
+      const word = text.slice(start, i);
+      // `for await (`
+      const header = !prevWasDot && (HEADER_KEYWORDS.has(word) || (headerNext && word === "await"));
+      after(!prevWasDot && REGEX_KEYWORDS.has(word));
+      headerNext = header;
       continue;
     }
 
@@ -230,13 +238,16 @@ export function maskJs(text) {
 
     if (ch === "{") frame.depth++;
     else if (ch === "}" && frame.depth > 0) frame.depth--;
+    else if (ch === "(") frame.parens.push(headerNext);
 
     code();
     if (/\s/.test(ch)) continue;
     if (ch === ".") { canStartRegex = false; prevWasDot = true; }
-    else if (ch === ")" || ch === "]" || ch === "<" || ch === ">") after(false);
+    else if (ch === ")") after(frame.parens.pop() === true);
+    else if (ch === "]" || ch === "<" || ch === ">") after(false);
     else if (ch === "{" || ch === "}" || ch === "/" || REGEX_AFTER_PUNCT.has(ch) || ch === "!") after(true);
-    else prevWasDot = false;
+    // A private name (`#if`) is no keyword either.
+    else prevWasDot = ch === "#";
   }
   // A literal is recorded where it closes; a template's inner strings close before it.
   literals.sort((a, b) => a.start - b.start);

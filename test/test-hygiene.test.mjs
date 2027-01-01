@@ -321,6 +321,25 @@ test("maskJs preserves exact length/newlines across JSX apostrophes, templates, 
   assert.equal(lines(classNameSplitFindings(src, { noComments, codeOnly })).length, 2);
 });
 
+test("maskJs reads a regex after the header of a braceless statement, and division after any other parenthesis", () => {
+  const masked = [
+    ["if (a) /don't/.test(s); b('c');", "if (a) /     /.test(s); b(' ');"],
+    ["if (a) b(); else if (f(a)) /\"/g.test(s); c;", "if (a) b(); else if (f(a)) / /g.test(s); c;"],
+    ["while (a) /`/y.exec(s);\nb;", "while (a) / /y.exec(s);\nb;"],
+    ["for (const a of b(c)) /don't/.test(a); d;", "for (const a of b(c)) /     /.test(a); d;"],
+    ["for await (const a of b) /don't/.test(a); d;", "for await (const a of b) /     /.test(a); d;"],
+    ["if /* why */ (a) /* not */ /don't/.test(s); b;", "if           (a)           /     /.test(s); b;"],
+    ["if (a) <p>don't</p>;\nb;", "if (a) <p>     </p>;\nb;"],
+    ["`${(() => { if (a) /}'/.test(s); })()}`; b;", "`${(() => { if (a) /  /.test(s); })()}`; b;"],
+    ["(a) / 2 / 'b'; c;", "(a) / 2 / ' '; c;"],
+    ["if ((a) / 2 > 'b') c;", "if ((a) / 2 > ' ') c;"],
+    ["a.if(b) / 2 / 'c'; d;", "a.if(b) / 2 / ' '; d;"],
+    ["this.#if(b) / 2 / 'c'; d;", "this.#if(b) / 2 / ' '; d;"],
+    ["await (a) / 2 / 'b'; c;", "await (a) / 2 / ' '; c;"],
+  ];
+  assert.deepEqual(masked.map(([src]) => maskJs(src).codeOnly), masked.map(([, code]) => code));
+});
+
 test("classname-split catches direct, optional, trimmed and fallback splits while ignoring comments and strings", () => {
   const text = [
     'const parts = el.className.split(" ");',
