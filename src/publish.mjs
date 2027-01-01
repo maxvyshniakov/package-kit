@@ -446,12 +446,14 @@ export async function runPublish(config, { resume = false, fetch: fetcher = glob
     execFileSync("bun", publishArguments(fs.existsSync(bunfig) ? bunfig : undefined), { cwd: pkg.dir, stdio: "inherit", env: { ...env, GITHUB_TOKEN: token } });
   } else if (action === "publish") {
     const workDir = fs.mkdtempSync(path.join(os.tmpdir(), "package-kit-publish-"));
+    // prepack and the consumer's install read bunfig.toml's $GITHUB_TOKEN, which may have come from gh.
+    const archiveEnv = { ...env, ...(token ? { GITHUB_TOKEN: token } : {}) };
     try {
-      const archive = await releaseArchive({ pkg, clients, published, workDir, env });
+      const archive = await releaseArchive({ pkg, clients, published, workDir, env: archiveEnv });
       if (archive.refusal) return fail([`Not publishing ${pkg.name}@${pkg.version}: ${archive.refusal}`]);
       integrity = archive.integrity;
       console.log(`Archive ${path.basename(archive.tarball)} (${integrity}); checking it as a consumer installs it.`);
-      if (!(await runPackedConsumer(config, { tarballs: [archive.tarball] }))) {
+      if (!(await runPackedConsumer(config, { tarballs: [archive.tarball], env: archiveEnv }))) {
         return fail([`Not publishing ${pkg.name}@${pkg.version}: the packed-consumer check of ${path.basename(archive.tarball)} failed.`]);
       }
       for (const kind of registriesToPublish(registries, published)) {
@@ -666,7 +668,7 @@ export async function runPrerelease(
     }
     const archive = path.join(scratch, "package.tgz");
     execute("bun", ["pm", "pack", "--ignore-scripts", `--filename=${archive}`], { cwd: pkg.dir, stdio: "inherit", env: publishEnv });
-    const { files, packedManifest: packed } = inspectTarball(archive);
+    const { files, packedManifest: packed } = inspectTarball(archive, { env: publishEnv });
     if (packed.name !== pkg.name || packed.version !== version || packed.gitHead !== commit) {
       return fail([
         `Not publishing ${pkg.name}@${version}: packed ${MANIFEST_FILE} identity or provenance differs from the captured prerelease (got ${packed.name}@${packed.version}, gitHead ${packed.gitHead ?? "(missing)"}).`,

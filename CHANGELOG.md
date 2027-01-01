@@ -15,7 +15,8 @@ Versions and release rules: [README.md](README.md#versioning).
 - `shoot` and `release-gate` lease through the shipped `templates/run-leased.mjs` instead of an older copy of it, so a signal or a second event after their command ended no longer matters. Their message when `PACKAGE_KIT_SLOT_WAIT` runs out now starts with `run-leased:`.
 - `safari`: a focus watcher that cannot start because the process is out of file descriptors fails the launch with that reason, instead of a `TypeError` followed by an unhandled rejection.
 - `release-gate`: the Bun version check runs the `bun` on the `PATH` the gate's steps use, when a caller passes its own environment, instead of the one on the gate process's `PATH`.
-- `publish`: a caller that passes its own environment to `runPublish` or `runPrerelease` gets its `GITHUB_TOKEN`, `PATH` and the rest of it used for the token lookup (`gh` included), the npm version check, `git`, packing and `bun publish`, instead of the publishing process's own.
+- `publish`: a caller that passes its own environment to `runPublish` or `runPrerelease` gets its `GITHUB_TOKEN`, `PATH` and the rest of it used for the token lookup (`gh` included), the npm version check, `git`, packing, the packed-consumer check and `bun publish`, instead of the publishing process's own. A token from `gh` also reaches packing and the packed-consumer check's `bun install`.
+- `packed-consumer`: `runPackedConsumer`, `packedArchives` and `inspectTarball` take an `env` for the commands they run, `process.env` by default.
 - `update-package-kit.yml`: a repository with a `scripts/run-leased.mjs` gets it synced to the new version's template (`package-kit migrate --sync`) and committed with the update, so `migrate --check` and `release-gate` do not fail on the old copy. When syncing it or the managed hooks fails, the fallback pull request says so.
 
 ## 2.4.0 - 2026-12-30

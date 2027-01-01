@@ -162,19 +162,23 @@ export function installedDependencies(consumerDir, name) {
   return found;
 }
 
-function run(command, argv, options = {}) {
-  const result = spawnSync(command, argv, {
-    encoding: "utf8",
-    maxBuffer: 64 * 1024 * 1024,
-    ...options,
-    env: { ...process.env, NO_COLOR: "1", FORCE_COLOR: "0", ...options.env },
-  });
-  if (result.error) throw result.error;
-  return result;
+/** Runs commands in the caller's `env`; a command's own `env` option adds to it. */
+function runnerFor(env) {
+  return (command, argv, options = {}) => {
+    const result = spawnSync(command, argv, {
+      encoding: "utf8",
+      maxBuffer: 64 * 1024 * 1024,
+      ...options,
+      env: { ...env, NO_COLOR: "1", FORCE_COLOR: "0", ...options.env },
+    });
+    if (result.error) throw result.error;
+    return result;
+  };
 }
 
 /** The files (without the package/ prefix) and the manifest inside a packed archive. */
-export function inspectTarball(tarball) {
+export function inspectTarball(tarball, { env = process.env } = {}) {
+  const run = runnerFor(env);
   const listing = run("tar", ["-tzf", tarball]);
   if (listing.status !== 0) throw new Error(`${tarball} is not a readable tarball:\n${listing.stderr}`);
   // Directory entries, which an archive not packed by bun may hold, are not files.
@@ -188,12 +192,12 @@ export function inspectTarball(tarball) {
  * `tarballDir`, or, given `tarballs` (paths of archives already packed),
  * copied there and matched to its package by the packed manifest's name.
  */
-export function packedArchives(released, { tarballDir, tarballs } = {}) {
+export function packedArchives(released, { tarballDir, tarballs, env = process.env } = {}) {
   if (tarballs) {
     const byName = new Map(tarballs.map(source => {
       const tarball = path.join(tarballDir, path.basename(source));
       fs.copyFileSync(source, tarball);
-      const inspected = inspectTarball(tarball);
+      const inspected = inspectTarball(tarball, { env });
       return [inspected.packedManifest.name, { tarball, ...inspected }];
     }));
     return released.map(pkg => {
@@ -203,6 +207,7 @@ export function packedArchives(released, { tarballDir, tarballs } = {}) {
       return { ...pkg, ...packed };
     });
   }
+  const run = runnerFor(env);
   return released.map(pkg => {
     const distTargets = Object.values(pkg.manifest.exports ?? {}).flatMap(exportTargets).filter(target => target.startsWith("./dist/"));
     if (distTargets.length && !fs.existsSync(path.join(pkg.dir, "dist"))) throw new Error(`${pkg.name} has no dist; run \`bun run build\` first.`);
@@ -210,7 +215,7 @@ export function packedArchives(released, { tarballDir, tarballs } = {}) {
     if (packed.status !== 0) throw new Error(`bun pm pack failed for ${pkg.name}:\n${packed.stderr}`);
     const tarball = packed.stdout.trim().split("\n").at(-1);
     if (!fs.existsSync(tarball)) throw new Error(`bun pm pack did not produce ${tarball}`);
-    return { ...pkg, tarball, ...inspectTarball(tarball) };
+    return { ...pkg, tarball, ...inspectTarball(tarball, { env }) };
   });
 }
 
@@ -219,8 +224,9 @@ function writeFile(file, contents) {
   fs.writeFileSync(file, contents);
 }
 
-/** Resolves to whether every check passed. */
-export async function runPackedConsumer(config, { keep = false, args = [], tarballs } = {}) {
+/** Resolves to whether every check passed. Every command, the probes' `run` included, gets `env`. */
+export async function runPackedConsumer(config, { keep = false, args = [], tarballs, env = process.env } = {}) {
+  const run = runnerFor(env);
   const { root } = config;
   const options = config.packedConsumer;
   const failures = [];
@@ -241,7 +247,7 @@ export async function runPackedConsumer(config, { keep = false, args = [], tarba
   fs.mkdirSync(consumerDir);
   try {
     console.log(tarballs ? `Checking the prebuilt archives in ${tarballDir}` : `Packing into ${tarballDir}`);
-    const packages = packedArchives(released, { tarballDir, tarballs });
+    const packages = packedArchives(released, { tarballDir, tarballs, env });
     for (const pkg of packages) console.log(`  ${pkg.name}: ${path.basename(pkg.tarball)} (${pkg.files.size} files)`);
 
     console.log("\nTarball contents");

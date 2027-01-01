@@ -427,7 +427,7 @@ test("a resumed publication uploads the bytes a registry already serves, checked
 
 test("publish tags only after every registry verified, and checks the archive as a consumer before uploading it", () => {
   const source = readFileSync(new URL("../src/publish.mjs", import.meta.url), "utf8");
-  const consumer = source.indexOf("await runPackedConsumer(config, { tarballs: [archive.tarball] })");
+  const consumer = source.indexOf("await runPackedConsumer(config, { tarballs: [archive.tarball], env: archiveEnv })");
   const npmPublish = source.indexOf('execFileSync("npm", npmPublishArguments(');
   const verify = source.indexOf("await verifyPublication({");
   const refuse = source.indexOf("if (problems.length) return fail(");
@@ -1100,14 +1100,16 @@ test("runPrerelease on npmjs.org resolves provenance, polls packument, prints EN
   }
 });
 
-const realBun = execFileSync("sh", ["-c", "command -v bun"], { encoding: "utf8" }).trim();
+const [realBun, realGit] = ["bun", "git"].map(tool => execFileSync("sh", ["-c", `command -v ${tool}`], { encoding: "utf8" }).trim());
 
 /**
- * runPublish in a child process whose own PATH ("ambient") and the caller's
- * env.PATH ("isolated") hold different bun, npm and gh. Neither uploads: both
- * log who ran with which token, so a dropped env shows up as an "ambient" line.
+ * runPublish, or runPrerelease given `prerelease` options, in a child process
+ * whose own PATH ("ambient") and the caller's env.PATH ("isolated") hold
+ * different bun, npm, gh and git. Neither uploads: both log who ran with which
+ * token, so a dropped env shows up as an "ambient" line, and a merged one as
+ * "leaked". `gits` holds the distinct lines of the many git calls.
  */
-function publishWithIsolatedEnv({ registry, env = {}, npmVersion = "11.19.1" }) {
+function publishWithIsolatedEnv({ registry, prerelease, env = {}, npmVersion = "11.19.1" }) {
   const repository = tempRepository(rootPackageFiles({
     "index.mjs": "export const example = 1;\n",
     "package.json": { name: "@maxvyshniakov/example", version: "0.2.0", type: "module", exports: { ".": "./index.mjs" }, files: ["index.mjs"] },
@@ -1121,26 +1123,29 @@ function publishWithIsolatedEnv({ registry, env = {}, npmVersion = "11.19.1" }) 
     repository.git("remote", "add", "origin", origin);
     const log = path.join(scratch.root, "log");
     const uploaded = path.join(scratch.root, "uploaded.tgz");
+    const gitLog = path.join(scratch.root, "git-log");
     writeFileSync(log, "");
+    writeFileSync(gitLog, "");
     for (const [who, version] of [["ambient", "99.0.0"], ["isolated", npmVersion]]) {
       const bin = path.join(scratch.root, who);
       mkdirSync(bin);
-      const record = `echo "${who} $(basename "$0") $1 token=$GITHUB_TOKEN marker=$MARKER" >> '${log}'`;
+      const record = `echo "${who} $(basename "$0") $1 token=$GITHUB_TOKEN marker=$MARKER$LEAK" >> '${log}'`;
       const tools = {
         bun: `case "$1" in
   publish) ${record}; case "$2" in *.tgz) cp "$2" '${uploaded}';; esac;;
   pm) ${record}; exec '${realBun}' "$@";;
-  *) exec '${realBun}' "$@";;
+  *) ${record}; exec '${realBun}' "$@";;
 esac`,
         npm: `if [ "$1" = --version ]; then echo ${version}; else ${record}; fi`,
         gh: `echo ${who}-gh-token`,
+        git: `echo "${who} git marker=$MARKER$LEAK" >> '${gitLog}'; exec '${realGit}' "$@"`,
       };
       for (const [tool, body] of Object.entries(tools)) writeFileSync(path.join(bin, tool), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
     }
     const script = `
       import fs from "node:fs";
       import { withDefaults } from ${JSON.stringify(new URL("../src/config.mjs", import.meta.url).href)};
-      import { runPublish } from ${JSON.stringify(new URL("../src/publish.mjs", import.meta.url).href)};
+      import { runPrerelease, runPublish } from ${JSON.stringify(new URL("../src/publish.mjs", import.meta.url).href)};
       import { tarballIntegrity } from ${JSON.stringify(new URL("../src/registry.mjs", import.meta.url).href)};
       const config = withDefaults({ publish: { registry: ${JSON.stringify(registry)} }, packedConsumer: { types: false } });
       config.root = ${JSON.stringify(repository.root)};
@@ -1149,7 +1154,9 @@ esac`,
         const served = { version: "0.2.0", dist };
         return { ok: true, status: 200, json: async () => ({ visibility: "private", ...served, versions: { "0.2.0": served } }) };
       };
-      process.exitCode = await runPublish(config, { fetch, env: JSON.parse(process.env.CALLER_ENV) });
+      const env = JSON.parse(process.env.CALLER_ENV);
+      const prerelease = ${JSON.stringify(prerelease ?? null)};
+      process.exitCode = prerelease ? await runPrerelease(config, prerelease, { fetch, env }) : await runPublish(config, { fetch, env });
     `;
     const { GITHUB_TOKEN: _token, ...base } = repository.env;
     const caller = {
@@ -1159,9 +1166,10 @@ esac`,
     const child = spawnSync(process.execPath, ["--input-type=module", "-e", script], {
       cwd: repository.root,
       encoding: "utf8",
-      env: { ...base, GITHUB_TOKEN: "ambient-token", MARKER: "ambient", PATH: `${path.join(scratch.root, "ambient")}${path.delimiter}${base.PATH}`, CALLER_ENV: JSON.stringify(caller) },
+      env: { ...base, GITHUB_TOKEN: "ambient-token", MARKER: "ambient", LEAK: " leaked", PATH: `${path.join(scratch.root, "ambient")}${path.delimiter}${base.PATH}`, CALLER_ENV: JSON.stringify(caller) },
     });
-    return { code: child.status, output: child.stdout + child.stderr, ran: readFileSync(log, "utf8").trim().split("\n").filter(Boolean) };
+    const lines = file => readFileSync(file, "utf8").split("\n").filter(Boolean);
+    return { code: child.status, output: child.stdout + child.stderr, ran: lines(log), gits: [...new Set(lines(gitLog))] };
   } finally {
     repository.cleanup();
     scratch.cleanup();
@@ -1181,11 +1189,23 @@ test("without GITHUB_TOKEN in the caller's environment, runPublish asks the gh o
 });
 
 test("runPublish packs once and uploads the archive to both registries with the caller's environment", () => {
-  const { code, output, ran } = publishWithIsolatedEnv({ registry: ["github", "npm"], env: { GITHUB_TOKEN: "caller-token" } });
+  const { code, output, ran, gits } = publishWithIsolatedEnv({ registry: ["github", "npm"], env: { GITHUB_TOKEN: "caller-token" } });
   assert.deepEqual(ran, [
     "isolated bun pm token=caller-token marker=caller",
+    "isolated bun install token=caller-token marker=caller",
     "isolated bun publish token=caller-token marker=caller",
     "isolated npm publish token=caller-token marker=caller",
+  ], output);
+  assert.deepEqual(gits, ["isolated git marker=caller"], output);
+  assert.equal(code, 0, output);
+});
+
+test("without GITHUB_TOKEN in the caller's environment, runPublish packs and checks the archive with gh's token", () => {
+  const { code, output, ran } = publishWithIsolatedEnv({ registry: ["github", "npm"] });
+  assert.deepEqual(ran.filter(line => line.includes(" bun ")), [
+    "isolated bun pm token=isolated-gh-token marker=caller",
+    "isolated bun install token=isolated-gh-token marker=caller",
+    "isolated bun publish token=isolated-gh-token marker=caller",
   ], output);
   assert.equal(code, 0, output);
 });
@@ -1197,26 +1217,15 @@ test("runPublish checks the version of the npm on the caller's PATH", () => {
   assert.deepEqual(ran, []);
 });
 
-test("runPrerelease checks the version of the npm on the caller's PATH", async () => {
-  const repository = tempRepository(rootPackageFiles(), { git: true });
-  const bin = tempRepository();
-  const errors = [];
-  const { error } = console;
-  try {
-    writeFileSync(path.join(bin.root, "npm"), "#!/bin/sh\necho 10.9.2\n", { mode: 0o755 });
-    const config = withDefaults({ publish: { registry: "npm" } });
-    config.root = repository.root;
-    console.error = (...args) => errors.push(args.join(" "));
-    const code = await quietly(() => runPrerelease(config, { preid: "next", distTag: "next", dryRun: true }, {
-      fetch: fakeRegistry([404]).fetch,
-      env: { ...repository.env, PATH: `${bin.root}${path.delimiter}${repository.env.PATH}` },
-      execute: command => { throw new Error(`reached ${command} past the npm version check`); },
-    }));
-    assert.equal(code, 1);
-    assert.match(errors.join("\n"), /npm 10\.9\.2 is older than 11\.5\.1/);
-  } finally {
-    console.error = error;
-    repository.cleanup();
-    bin.cleanup();
-  }
+test("runPrerelease checks the version of the npm on the caller's PATH", () => {
+  // No Node.js ships npm 0.9.9, and the ambient npm is 99.0.0: only the caller's can be refused.
+  const { code, output, ran, gits } = publishWithIsolatedEnv({
+    registry: "npm",
+    prerelease: { preid: "next", distTag: "next", dryRun: true },
+    npmVersion: "0.9.9",
+  });
+  assert.match(output, /npm 0\.9\.9 is older than 11\.5\.1/);
+  assert.equal(code, 1, output);
+  assert.deepEqual(ran, []);
+  assert.deepEqual(gits, ["isolated git marker=caller"], output);
 });
