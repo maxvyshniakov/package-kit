@@ -284,15 +284,16 @@ test("a failed gate records a failed status and no pass", async () => {
 });
 
 test("a step whose command cannot be started fails its leg, and the gate records it", async () => {
-  // Not a program: spawn() throws ENOEXEC instead of emitting "error".
-  // The version check comes first, so the fake answers it and then stops being a program.
+  // A link to itself: spawn() throws ELOOP instead of emitting "error". Not ENOEXEC,
+  // which glibc hands to /bin/sh, nor ENOENT, which is emitted and skipped in the PATH lookup.
+  // The version check comes first, so the fake answers it and then becomes the link.
   const fixture = gateFixture({ bunBody: () => `#!/bin/sh
-if [ "$1" = --version ]; then echo 1.5.0; printf '\\177ELF not a program' > "$0"; exit 0; fi
+if [ "$1" = --version ]; then echo 1.5.0; ln -sf bun "$0"; exit 0; fi
 ` });
   try {
     const { result, output } = await fixture.gate();
     assert.equal(result, 1, output);
-    assert.match(output, /bun: spawn ENOEXEC/);
+    assert.match(output, /bun: spawn ELOOP/);
     assert.match(output, /FAIL install .*exit 127/);
     const state = readGateState(path.join(fixture.root, ".git/package-kit-gate"), fixture.sha);
     assert.equal(state.failedLeg, "install");
